@@ -19,15 +19,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: look, path: out }
       - run: |
-          foreach ($b in 'dx12','vulkan','gl') {
-            $env:WGPU_BACKEND = $b
-            $p = Start-Process out\GameManager.exe -ArgumentList '--check', "seen-$b" -PassThru -Wait -RedirectStandardError errors.txt
-            Write-Host "== $b ended with $($p.ExitCode)"; Get-Content errors.txt
-          }
-          Remove-Item Env:WGPU_BACKEND
-          Get-ChildItem C:\mingw64\bin\gdb.exe, C:\msys64\mingw64\bin\gdb.exe -ErrorAction SilentlyContinue
-          $gdb = (Get-Command gdb -ErrorAction SilentlyContinue).Source
-          & $gdb -batch -ex run -ex 'bt 40' -ex 'info registers rip' -ex 'x/6i $rip' --args out\GameManager.exe --check seen-gdb 2>&1 | Select-Object -Last 90
+          & C:\mingw64\bin\gdb.exe -batch -ex run -ex 'bt 12' -ex 'info registers' -ex 'x/6i $rip' --args out\GameManager.exe --check seen-gdb 2>&1 | Select-String -NotMatch 'symtab|New Thread' | Select-Object -First 140
         timeout-minutes: 10
   msvc:
     runs-on: windows-latest

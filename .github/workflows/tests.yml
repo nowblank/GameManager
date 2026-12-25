@@ -36,14 +36,8 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: The window can really be drawn
         shell: bash
-        # One at a time, as in real use. Each test starts the whole graphics system anew.
+        # One at a time, as in real use. Starting many graphics systems at once crashes in Linux's own Vulkan loader.
         run: GM_PICTURES="$RUNNER_TEMP/pictures" cargo test -p gm-window --locked --test window -- --test-threads=1
-      - name: Look into the crash with many at once
-        if: matrix.system == 'Linux'
-        run: |
-          sudo apt-get install -y gdb >/dev/null
-          T=$(ls -t $PWD/target/debug/build/gm-window/*/out/window-* | grep -v '\.d$' | head -1)
-          GM_PICTURES=$RUNNER_TEMP/p gdb -batch -ex run -ex 'bt 25' -ex 'info threads' $T 2>&1 | tail -60 || true
 
   windows-build:
     name: Build the Windows program

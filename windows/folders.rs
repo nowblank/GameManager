@@ -62,3 +62,25 @@ pub fn fixed_drives() -> Vec<PathBuf> {
         .map(PathBuf::from)
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn this_windows_has_all_the_folders() {
+        let f = this_pc();
+        assert_eq!(f.at.len(), 8, "{f:?}");
+        assert!(f.all().all(|p| p.is_absolute()) && !f.windows_user.is_empty(), "{f:?}");
+        assert!(f.protected.iter().any(|p| p.ends_with("System32")) && f.protected.len() > 10, "{f:?}");
+        assert!(fixed_drives().iter().any(|d| f.get(Anchor::Home).unwrap().starts_with(d)));
+    }
+
+    #[test]
+    fn looking_for_games_on_this_windows_works() {
+        let pc = crate::this_pc();
+        let got = (pc.find_games)();
+        assert!(got.found.problems.is_empty(), "{:?}", got.found.problems);
+        assert!(gm_core::running::all().len() > 5);
+    }
+}
