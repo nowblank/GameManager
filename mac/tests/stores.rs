@@ -76,8 +76,9 @@ fn the_mac_forgets_old_preferences() {
     let run = |args: &[&str]| Command::new("defaults").args(args).output().unwrap();
     let file = std::env::home_dir().unwrap().join("Library/Preferences").join(format!("{name}.plist"));
     let wait = |there: bool| (0..100).any(|_| { std::thread::sleep(std::time::Duration::from_millis(100)); file.exists() == there });
-    // Many times, because a helper that is slow to close only shows now and then.
-    let results: Vec<(bool, String)> = (0..15)
+    // More than once, because a helper that is slow to close only shows now and then.
+    // Not too often, because macOS waits ten seconds before it starts one again that has only just started.
+    let results: Vec<(bool, String)> = (0..3)
         .map(|n| {
             let volume = n.to_string();
             run(&["write", &name, "volume", &volume]);
@@ -95,6 +96,6 @@ fn the_mac_forgets_old_preferences() {
             (gone, String::from_utf8_lossy(&got.stdout).trim().to_string())
         })
         .collect();
-    let right: Vec<_> = (0..15).map(|n| (true, n.to_string())).collect();
+    let right: Vec<_> = (0..3).map(|n| (true, n.to_string())).collect();
     assert_eq!(results, right, "whether the old setting was gone, and the restored one");
 }

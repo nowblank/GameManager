@@ -27,7 +27,7 @@ jobs:
           - { system: Linux, machine: ubuntu-latest }
           - { system: Mac, machine: macos-latest }
     runs-on: ${{ matrix.machine }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Get Rust
@@ -43,6 +43,24 @@ jobs:
         shell: bash
         # One at a time, as in real use. Starting many graphics systems at once crashes in Linux's own Vulkan loader.
         run: GM_PICTURES="$RUNNER_TEMP/pictures" cargo test -p gm-window --locked --test window -- --test-threads=1
+
+      # Macs are scarce at GitHub, so the same one also builds and opens the finished program.
+      - name: Build and pack the Mac program
+        if: matrix.system == 'Mac'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin && bash mac/package.sh
+      - name: Open the finished Mac program, let it find a made-up game, and close it
+        if: matrix.system == 'Mac'
+        run: |
+          bash .github/made-up-game.sh "$HOME/Library/Application Support/Steam" "$HOME/.config/StardewValley"
+          mkdir try && ditto -x -k out/GameManager-mac.zip try
+          "try/Game Manager.app/Contents/MacOS/GameManager" --check seen
+          grep -F 'Stardew Valley (Steam:413150, 2 places)' seen/window.txt
+      - uses: actions/upload-artifact@v4
+        if: matrix.system == 'Mac'
+        with:
+          name: mac
+          path: out
+          retention-days: 14
 
   windows-build:
     name: Build the Windows program
@@ -127,26 +145,3 @@ jobs:
           mkdir try && tar -xzf out/GameManager-linux.tar.gz -C try
           xvfb-run -a -s "-screen 0 1280x900x24" try/GameManager/GameManager --check seen
           grep -F 'Stardew Valley (Steam:413150, 2 places)' seen/window.txt
-
-  mac:
-    name: The finished Mac program
-    runs-on: macos-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-      - name: Get Rust
-        run: rustup toolchain install && rustup target add aarch64-apple-darwin x86_64-apple-darwin
-      - name: Build and pack
-        run: bash mac/package.sh
-      - name: Put a made-up copy of a well-known game on this machine
-        run: bash .github/made-up-game.sh "$HOME/Library/Application Support/Steam" "$HOME/.config/StardewValley"
-      - name: Open the program, let it find the game, and close it
-        run: |
-          mkdir try && ditto -x -k out/GameManager-mac.zip try
-          "try/Game Manager.app/Contents/MacOS/GameManager" --check seen
-          grep -F 'Stardew Valley (Steam:413150, 2 places)' seen/window.txt
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mac
-          path: out
-          retention-days: 14

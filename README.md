@@ -44,7 +44,7 @@ Use **Add game** for anything else, and pick the folder the game is installed in
 - **Unsure means keep:** if the list calls a file both settings and save, doesn't say what it is, or its name looks like a save, Reset settings leaves it alone and tells you.
 - **Only the game's own folders:** the app refuses whole folders like Documents or AppData, system folders, other games' folders, and links to other places.
 - **Install folder:** settings inside the game's install folder start unticked, because some came with the game and the game can't make them again.
-- **Not while playing:** it stops if the game is running or a file is in use.
+- **Not while playing:** it stops if the game is running, if it can't tell whether it is, or if a file is in use.
 - **Careful imports:** programs, scripts and files that try to go anywhere else are left out.
 - **Power cuts:** if the app is cut off halfway, it offers to put back what it had moved the next time it starts.
 
@@ -110,4 +110,4 @@ To run the tests:
 cargo test --workspace
 ```
 
-The parts written by others that the program contains are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+The parts written by others that the program contains are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md), and in the app itself under **Credits**.

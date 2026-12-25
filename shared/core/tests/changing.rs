@@ -4,7 +4,7 @@ use gm_core::backup::{Reason, SavedFile, State};
 use gm_core::catalog::GameData;
 use gm_core::folders::{Anchor, DataPath};
 use gm_core::registry::{RegKind, Registry};
-use gm_core::running::Program;
+use gm_core::running::{Program, RunningPrograms};
 use gm_core::scan::Group;
 use gm_testing::{World, data, l, link};
 use std::fs;
@@ -227,6 +227,28 @@ fn a_running_game_stops_it() {
     set(program("notepad", None, &[]));
     w.programs.lock().unwrap().push(program("other", Some(w.steam.join("steamapps").join("common").join("Space Farm 2").join("farm.exe")), &[]));
     w.reset(&d).unwrap();
+}
+
+#[test]
+fn not_knowing_whether_the_game_runs_stops_every_change() {
+    let (w, d) = farm();
+    let scan = w.scan(&d);
+    let all: Vec<Group> = scan.groups.clone();
+    let backup = w.reset(&d).unwrap();
+    let before = w.snapshot();
+    w.blind.store(true, SeqCst);
+    let couldnt = |text: String| assert!(text.contains("couldn't check whether Space Farm is running"), "{text}");
+    couldnt(w.reset(&d).unwrap_err().text);
+    couldnt(w.clear(&d, &scan, &all, Reason::ClearEverything).unwrap_err().text);
+    couldnt(w.restore(&backup, &d).unwrap_err().text);
+    assert_eq!(w.snapshot(), before);
+
+    // A game folder that can't be read, and a program that hides where it is.
+    w.blind.store(false, SeqCst);
+    let mut game = w.game.clone();
+    game.install = Some(w.file(Anchor::Roaming, "not a folder", "x"));
+    w.programs.lock().unwrap().push(Program { name: "hidden".into(), ..Program::default() });
+    assert!(w.running().find(&game).is_err());
 }
 
 #[test]

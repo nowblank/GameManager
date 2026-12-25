@@ -3,11 +3,12 @@
 use crate::names;
 use crate::stores::Game;
 use std::collections::HashSet;
+use std::io;
 use std::path::{Path, PathBuf};
 
 pub trait RunningPrograms: Send + Sync {
-    /// The name of a running program that belongs to this game.
-    fn find(&self, game: &Game) -> Option<String>;
+    /// The name of a running program that belongs to this game. An error means that nobody can tell.
+    fn find(&self, game: &Game) -> io::Result<Option<String>>;
 }
 
 #[derive(Clone, Debug, Default)]
@@ -20,20 +21,24 @@ pub struct Program {
 
 pub struct Programs<F>(pub F);
 
-impl<F: Fn() -> Vec<Program> + Send + Sync> RunningPrograms for Programs<F> {
-    fn find(&self, game: &Game) -> Option<String> {
-        find_in(&(self.0)(), game)
+impl<F: Fn() -> io::Result<Vec<Program>> + Send + Sync> RunningPrograms for Programs<F> {
+    fn find(&self, game: &Game) -> io::Result<Option<String>> {
+        find_in(&(self.0)()?, game)
     }
 }
 
 /// Every program that runs on this computer now.
-pub fn all() -> Vec<Program> {
+pub fn all() -> io::Result<Vec<Program>> {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-    let Ok(mut s) = System::new() else { return vec![] };
+    let mut s = System::new().map_err(|e| io::Error::other(format!("{e:?}")))?;
     let what = ProcessRefreshKind::nothing().with_exe(UpdateKind::Always).with_cmd(UpdateKind::Always).without_tasks();
     s.refresh_processes_specifics(ProcessesToUpdate::All, true, what);
     let me = std::process::id();
-    s.processes()
+    // This app itself is always running, and never alone. A list that says otherwise wasn't really read.
+    if s.processes().len() < 2 || !s.processes().keys().any(|id| id.as_u32() == me) {
+        return Err(io::Error::other("the list of running programs is empty"));
+    }
+    Ok(s.processes()
         .iter()
         .filter(|(id, _)| id.as_u32() != me)
         .map(|(_, p)| Program {
@@ -41,7 +46,7 @@ pub fn all() -> Vec<Program> {
             path: p.exe().filter(|e| !e.as_os_str().is_empty()).map(Path::to_path_buf),
             command: p.cmd().iter().map(|c| c.to_string_lossy().into_owned()).collect(),
         })
-        .collect()
+        .collect())
 }
 
 fn is_exe(name: &str) -> bool {
@@ -52,36 +57,46 @@ fn last_step(text: &str) -> &str {
     text.rsplit(['/', '\\']).next().unwrap_or(text)
 }
 
-fn find_in(programs: &[Program], game: &Game) -> Option<String> {
-    let dir = game.install.as_deref()?;
+fn find_in(programs: &[Program], game: &Game) -> io::Result<Option<String>> {
+    let Some(dir) = game.install.as_deref() else { return Ok(None) };
     // What Windows programs the game has, looked up only when needed.
     let mut own: Option<HashSet<String>> = None;
-    let mut is_own = |name: &str| own.get_or_insert_with(|| exes_in(dir)).contains(&names::fold(name));
+    let mut is_own = |name: &str| {
+        if own.is_none() {
+            own = Some(exes_in(dir)?);
+        }
+        io::Result::Ok(own.as_ref().is_some_and(|o| o.contains(&names::fold(name))))
+    };
     for p in programs {
         if let Some(path) = &p.path
             && names::is_inside(path, dir, true)
         {
-            return Some(path.file_name().unwrap_or_default().to_string_lossy().into_owned());
+            return Ok(Some(path.file_name().unwrap_or_default().to_string_lossy().into_owned()));
         }
         // In Proton and Wine the program is Wine itself, and the game is in the command.
         if let Some(exe) = p.command.iter().take(8).map(|c| last_step(c)).find(|c| is_exe(c))
             && (cfg!(not(windows)) || p.path.is_none())
-            && is_own(exe)
+            && is_own(exe)?
         {
-            return Some(exe.to_owned());
+            return Ok(Some(exe.to_owned()));
         }
         // Protected games hide their path, so compare the program's name with what is in the game's folder.
         if p.path.is_none() {
             let name = if is_exe(&p.name) { p.name.clone() } else { format!("{}.exe", p.name) };
-            if is_own(&name) {
-                return Some(p.name.clone());
+            if is_own(&name)? {
+                return Ok(Some(p.name.clone()));
             }
         }
     }
-    None
+    Ok(None)
 }
 
-fn exes_in(dir: &Path) -> HashSet<String> {
+fn exes_in(dir: &Path) -> io::Result<HashSet<String>> {
+    // A game that is gone has no programs. One that can't be read may well have some.
+    match std::fs::read_dir(dir) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
     let mut out = HashSet::new();
     let mut waiting = vec![(dir.to_path_buf(), 0)];
     let mut seen = 0;
@@ -89,7 +104,7 @@ fn exes_in(dir: &Path) -> HashSet<String> {
         for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
             seen += 1;
             if seen > 100_000 {
-                return out;
+                return Ok(out);
             }
             let Ok(t) = e.file_type() else { continue };
             if t.is_dir() && depth < 6 {
@@ -99,5 +114,13 @@ fn exes_in(dir: &Path) -> HashSet<String> {
             }
         }
     }
-    out
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_real_list_can_be_read() {
+        assert!(!super::all().unwrap().is_empty());
+    }
 }
