@@ -61,7 +61,21 @@ impl Look<'_> {
 pub fn after_change(files: &[PathBuf]) {
     let is_preference = |p: &PathBuf| p.components().any(|c| c.as_os_str() == "Preferences") && p.extension().is_some_and(|e| e == "plist");
     if cfg!(target_os = "macos") && files.iter().any(is_preference) {
-        let _ = std::process::Command::new("/usr/bin/killall").arg("cfprefsd").output();
+        let run = |program: &str, args: &[&str]| std::process::Command::new(program).args(args).output();
+        let worked = |args: &[&str]| run("/bin/kill", args).is_ok_and(|o| o.status.success());
+        let Ok(helpers) = run("/usr/bin/pgrep", &["-x", "cfprefsd"]) else { return };
+        for helper in String::from_utf8_lossy(&helpers.stdout).split_whitespace() {
+            // The system's own helper and other people's can't be stopped, and don't hold this person's settings.
+            if worked(&[helper]) {
+                // One that is still closing would go on giving out the old settings.
+                for _ in 0..60 {
+                    if !worked(&["-0", helper]) {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+        }
     }
 }
 

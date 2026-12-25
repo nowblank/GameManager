@@ -75,17 +75,26 @@ fn the_mac_forgets_old_preferences() {
     let name = format!("com.gamemanager.test{}", std::process::id());
     let run = |args: &[&str]| Command::new("defaults").args(args).output().unwrap();
     let file = std::env::home_dir().unwrap().join("Library/Preferences").join(format!("{name}.plist"));
-    run(&["write", &name, "volume", "7"]);
     let wait = |there: bool| (0..100).any(|_| { std::thread::sleep(std::time::Duration::from_millis(100)); file.exists() == there });
-    assert!(wait(true));
-    let saved = fs::read(&file).unwrap();
-    fs::remove_file(&file).unwrap();
-    gm_mac::after_change(std::slice::from_ref(&file));
-    assert!(!run(&["read", &name, "volume"]).status.success(), "the old setting is still there");
-    fs::write(&file, saved).unwrap();
-    gm_mac::after_change(std::slice::from_ref(&file));
-    let got = run(&["read", &name, "volume"]);
-    run(&["delete", &name]);
-    let _ = fs::remove_file(&file);
-    assert_eq!(String::from_utf8_lossy(&got.stdout).trim(), "7");
+    // Many times, because a helper that is slow to close only shows now and then.
+    let results: Vec<(bool, String)> = (0..15)
+        .map(|n| {
+            let volume = n.to_string();
+            run(&["write", &name, "volume", &volume]);
+            assert!(wait(true));
+            let saved = fs::read(&file).unwrap();
+            fs::remove_file(&file).unwrap();
+            gm_mac::after_change(std::slice::from_ref(&file));
+            let gone = !run(&["read", &name, "volume"]).status.success();
+            fs::write(&file, saved).unwrap();
+            gm_mac::after_change(std::slice::from_ref(&file));
+            let got = run(&["read", &name, "volume"]);
+            run(&["delete", &name]);
+            let _ = fs::remove_file(&file);
+            gm_mac::after_change(std::slice::from_ref(&file));
+            (gone, String::from_utf8_lossy(&got.stdout).trim().to_string())
+        })
+        .collect();
+    let right: Vec<_> = (0..15).map(|n| (true, n.to_string())).collect();
+    assert_eq!(results, right, "whether the old setting was gone, and the restored one");
 }
