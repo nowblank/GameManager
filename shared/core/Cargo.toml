@@ -1,0 +1,31 @@
+[package]
+name = "gm-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "The part of Game Manager that every system shares: what is safe to touch, backups, saves and the location list."
+
+[dependencies]
+chrono.workspace = true
+flate2 = "1"
+fs4 = "1"
+regex = "1"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+unicode-normalization = "0.1"
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
+uuid = { version = "1", features = ["v4"] }
+yaml-rust2 = { version = "0.13", default-features = false }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Foundation"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+gm-testing.workspace = true
+chrono.workspace = true
+serde_json.workspace = true
+zip = { version = "9", default-features = false }

@@ -1,0 +1,79 @@
+{
+  "Version": 1,
+  "Id": "2026-12-25_15-00-00_Space-Farm_ClearEverything_ab12",
+  "GameKey": "Steam:100",
+  "GameName": "Space Farm",
+  "DataName": "Space Farm",
+  "InstallDir": null,
+  "Reason": "ClearEverything",
+  "Created": "2026-12-25T10:05:22.56602+00:00",
+  "State": "Done",
+  "IncludesSaves": true,
+  "Files": [
+    {
+      "Path": {
+        "Anchor": "Roaming",
+        "Relative": "Space Farm/keys/keys.ini",
+        "Segments": [
+          "Space Farm",
+          "keys",
+          "keys.ini"
+        ],
+        "IsPlain": true
+      },
+      "Size": 10,
+      "Sha256": "903712B0AEF2E3DBB0CAD9A7C144CF5B31C3468BA9B0317F7B36B5604B134273",
+      "ModifiedUtc": "2026-12-25T10:05:22.3472791Z",
+      "Attributes": "None"
+    },
+    {
+      "Path": {
+        "Anchor": "Roaming",
+        "Relative": "Space Farm/options.ini",
+        "Segments": [
+          "Space Farm",
+          "options.ini"
+        ],
+        "IsPlain": true
+      },
+      "Size": 8,
+      "Sha256": "56A60F6133F2524F3CB3DCEAC70075C95965E3B0A4C979E6CBE89FCA2615503B",
+      "ModifiedUtc": "2026-12-25T10:05:22.3472791Z",
+      "Attributes": "ReadOnly"
+    },
+    {
+      "Path": {
+        "Anchor": "Roaming",
+        "Relative": "Space Farm/Slots/one.dat",
+        "Segments": [
+          "Space Farm",
+          "Slots",
+          "one.dat"
+        ],
+        "IsPlain": true
+      },
+      "Size": 8,
+      "Sha256": "C37D9893C9E97370E50B6284BFA1D31394E0AF7948A24C275B4A919079564773",
+      "ModifiedUtc": "2026-12-25T10:05:22.3472791Z",
+      "Attributes": "None"
+    }
+  ],
+  "Registry": [
+    {
+      "Path": "HKEY_CURRENT_USER/Software/Maker/Farm",
+      "Key": {
+        "Name": "Farm",
+        "Values": [
+          {
+            "Name": "volume",
+            "Kind": "String",
+            "Data": "7"
+          }
+        ],
+        "Keys": []
+      }
+    }
+  ],
+  "Added": [],
+  "AddedKeys": []
+}
