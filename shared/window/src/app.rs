@@ -317,9 +317,9 @@ impl App {
                         app.show_list_status();
                     }
                     Err(_) if app.catalog.is_some() => app.list_status = "Couldn't check for a newer list".into(),
-                    Err(_) => {
+                    Err(e) => {
                         app.list_status = "No location list yet".into();
-                        app.problem = Some("The location list couldn't be downloaded. Check your internet connection, then press Update list.".into());
+                        app.problem = Some(format!("The location list couldn't be downloaded. Check your internet connection, then press Update list. ({e})"));
                     }
                 }
             },

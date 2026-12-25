@@ -1,0 +1,41 @@
+name: Look into the Windows crash
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  gnu:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --target x86_64-pc-windows-gnu && rustup default stable
+      - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64 && CARGO_PROFILE_RELEASE_STRIP=false CARGO_PROFILE_RELEASE_DEBUG=1 bash windows/package.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: look, path: out, retention-days: 1 }
+  run:
+    needs: gnu
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: look, path: out }
+      - run: |
+          foreach ($b in 'dx12','vulkan','gl') {
+            $env:WGPU_BACKEND = $b
+            $p = Start-Process out\GameManager.exe -ArgumentList '--check', "seen-$b" -PassThru -Wait -RedirectStandardError errors.txt
+            Write-Host "== $b ended with $($p.ExitCode)"; Get-Content errors.txt
+          }
+          Remove-Item Env:WGPU_BACKEND
+          Get-ChildItem C:\mingw64\bin\gdb.exe, C:\msys64\mingw64\bin\gdb.exe -ErrorAction SilentlyContinue
+          $gdb = (Get-Command gdb -ErrorAction SilentlyContinue).Source
+          & $gdb -batch -ex run -ex 'bt 40' -ex 'info registers rip' -ex 'x/6i $rip' --args out\GameManager.exe --check seen-gdb 2>&1 | Select-Object -Last 90
+        timeout-minutes: 10
+  msvc:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build --locked -p gm-windows
+      - run: |
+          $p = Start-Process target\debug\GameManager.exe -ArgumentList '--check', "seen" -PassThru -Wait -RedirectStandardError errors.txt
+          Write-Host "== ended with $($p.ExitCode)"; Get-Content errors.txt; Get-Content seen\window.txt
+        timeout-minutes: 8

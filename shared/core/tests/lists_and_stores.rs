@@ -121,6 +121,19 @@ fn downloads_once_then_only_asks_for_changes_and_never_keeps_a_broken_list() {
     assert!(store.refresh().is_err());
     assert_eq!(store.load().unwrap().games.len(), 1203);
     assert_eq!(state.lock().unwrap().1, 3);
+
+    // A connection that drops twice is tried again.
+    struct Shaky(std::sync::atomic::AtomicUsize);
+    impl Web for Shaky {
+        fn get(&self, _: Option<&str>) -> io::Result<Answer> {
+            match self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                2 => Ok(Answer::New { text: (0..1000).map(|i| format!("Game {i}: {{}}\n")).collect(), tag: None }),
+                _ => Err(io::Error::other("dropped")),
+            }
+        }
+    }
+    let shaky = ListStore::new(w.app.join("Other"), Box::new(Shaky(Default::default()))).impatient();
+    assert!(shaky.refresh().unwrap().is_some());
     fs::write(w.app.join("List").join("places.json.gz"), "broken").unwrap();
     assert!(store.load().is_none());
 }

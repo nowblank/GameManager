@@ -105,7 +105,7 @@ impl Test {
             find_games: Box::new(move || Installed { found: Found { games: games.clone(), problems: vec![] }, steam: Some(steam.clone()) }),
             after_change: |_| {},
             data_dir: self.w.app.clone(),
-            lists: ListStore::new(self.w.app.join("List"), Box::new(FakeWeb(self.offline.clone()))),
+            lists: ListStore::new(self.w.app.join("List"), Box::new(FakeWeb(self.offline.clone()))).impatient(),
             backups: Pc::backups_in(&self.w.app),
         };
         let shell = self.shell.clone();

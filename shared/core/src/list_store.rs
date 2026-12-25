@@ -68,6 +68,8 @@ struct Saved {
 pub struct ListStore {
     folder: PathBuf,
     web: Box<dyn Web>,
+    /// How long a second try waits, in seconds.
+    patience: u64,
 }
 
 fn bad(why: &str) -> io::Error {
@@ -76,7 +78,12 @@ fn bad(why: &str) -> io::Error {
 
 impl ListStore {
     pub fn new(folder: PathBuf, web: Box<dyn Web>) -> ListStore {
-        ListStore { folder, web }
+        ListStore { folder, web, patience: 1 }
+    }
+
+    /// For tests, which shouldn't have to wait.
+    pub fn impatient(self) -> ListStore {
+        ListStore { patience: 0, ..self }
     }
 
     fn data_file(&self) -> PathBuf {
@@ -111,7 +118,7 @@ impl ListStore {
     pub fn refresh(&self) -> io::Result<Option<Catalog>> {
         fs::create_dir_all(&self.folder)?;
         let old = self.info();
-        match self.web.get(old.as_ref().and_then(|i| i.tag.as_deref()))? {
+        match self.ask(old.as_ref().and_then(|i| i.tag.as_deref()))? {
             Answer::Unchanged => {
                 let old = old.ok_or_else(|| bad("the list didn't come"))?;
                 self.write_info(&Info { checked: Utc::now(), ..old })?;
@@ -136,6 +143,17 @@ impl ListStore {
                 Ok(Some(Catalog::new(saved.games, &saved.aliases)))
             }
         }
+    }
+
+    /// A connection that drops once is common, so this tries a few times.
+    fn ask(&self, tag: Option<&str>) -> io::Result<Answer> {
+        for pause in [1, 3] {
+            match self.web.get(tag) {
+                Err(_) => std::thread::sleep(std::time::Duration::from_secs(pause * self.patience)),
+                good => return good,
+            }
+        }
+        self.web.get(tag)
     }
 
     fn write_info(&self, info: &Info) -> io::Result<()> {
