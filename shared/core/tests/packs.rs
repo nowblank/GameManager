@@ -139,6 +139,18 @@ fn with_several_accounts_it_does_not_guess() {
 }
 
 #[test]
+fn an_import_stops_when_nobody_knows_whether_the_game_runs() {
+    let (a, b) = (World::windows(), World::windows());
+    let zip = exported(&a);
+    let p = open(&b, &zip).unwrap();
+    let before = b.snapshot();
+    b.blind.store(true, SeqCst);
+    let e = import(&b, &p).unwrap_err();
+    assert!(e.nothing_changed && e.text.contains("couldn't check"), "{}", e.text);
+    assert_eq!(b.snapshot(), before);
+}
+
+#[test]
 fn a_failed_import_leaves_the_old_saves() {
     for at in [1, 2] {
         let (a, b) = (World::windows(), World::windows());

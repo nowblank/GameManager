@@ -309,8 +309,13 @@ impl Changer<'_> {
 
     fn stop_if_running(&self, game: &Game) -> Outcome<()> {
         match self.running.find(game) {
-            Some(name) => Err(Trouble::unchanged(format!("{} is still running ({name}). Close it, then try again.", game.name))),
-            None => Ok(()),
+            // Not knowing counts as running, because changing files under a running game can ruin a save.
+            Err(e) => Err(Trouble::unchanged(format!(
+                "The app couldn't check whether {} is running, so it stopped. Try again, or restart the computer first. ({e})",
+                game.name
+            ))),
+            Ok(Some(name)) => Err(Trouble::unchanged(format!("{} is still running ({name}). Close it, then try again.", game.name))),
+            Ok(None) => Ok(()),
         }
     }
 

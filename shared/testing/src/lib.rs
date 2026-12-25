@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
 pub struct World {
@@ -26,6 +26,8 @@ pub struct World {
     pub steam: PathBuf,
     pub backups: BackupStore,
     pub programs: Arc<Mutex<Vec<Program>>>,
+    /// The list of running programs can't be read.
+    pub blind: Arc<AtomicBool>,
     pub game: Game,
     _temp: tempfile::TempDir,
 }
@@ -54,6 +56,7 @@ impl World {
             registry: MemoryRegistry::default(),
             ops: FaultyOps::default(),
             programs: Arc::default(),
+            blind: Arc::default(),
             root,
             folders,
             app,
@@ -160,8 +163,8 @@ impl World {
     }
 
     pub fn running(&self) -> impl RunningPrograms + use<> {
-        let list = self.programs.clone();
-        Programs(move || list.lock().unwrap().clone())
+        let (list, blind) = (self.programs.clone(), self.blind.clone());
+        Programs(move || if blind.load(SeqCst) { Err(io::Error::other("no list")) } else { Ok(list.lock().unwrap().clone()) })
     }
 
     pub fn with_changer<T>(&self, f: impl FnOnce(&Changer) -> T) -> T {

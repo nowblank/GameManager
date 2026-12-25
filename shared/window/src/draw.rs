@@ -74,8 +74,8 @@ impl App {
                 if link(ui, "PCGamingWiki").on_hover_text("Where the locations come from").clicked() {
                     web(ui, "https://www.pcgamingwiki.com/");
                 }
-                if link(ui, "Ludusavi").on_hover_text("The project that turns them into a list").clicked() {
-                    web(ui, "https://github.com/mtkennerly/ludusavi-manifest");
+                if link(ui, "Credits").on_hover_text("Who made the list and the parts of this app, and their licenses").clicked() {
+                    presses.push(Press::Credits);
                 }
             });
         });
@@ -313,6 +313,7 @@ impl App {
         match &mut self.dialog {
             Some(Dialog::Review(r)) => drop(modal("review").show(&ctx, |ui| draw_review(ui, r, window, presses))),
             Some(Dialog::Which(w)) => drop(modal("which").show(&ctx, |ui| draw_which(ui, w, window, presses))),
+            Some(Dialog::Credits) => drop(modal("credits").show(&ctx, |ui| draw_credits(ui, window, presses))),
             None => {}
         }
         if let Some((what, since)) = &self.busy {
@@ -442,6 +443,60 @@ fn draw_which(ui: &mut Ui, w: &mut Which, window: egui::Vec2, presses: &mut Vec<
     });
     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
         if button(ui, "Cancel", Look::Plain, true).clicked() {
+            presses.push(Press::No);
+        }
+    });
+}
+
+/// The same text that lies next to the code, so that every copy of the program brings it along.
+static NOTICES: &str = include_str!("../../../THIRD-PARTY-NOTICES.md");
+
+fn draw_credits(ui: &mut Ui, window: egui::Vec2, presses: &mut Vec<Press>) {
+    // Without the marks that only mean something on GitHub.
+    static LINES: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+        NOTICES.lines().skip(2).filter(|l| !l.starts_with("```")).map(|l| l.trim_start_matches('#').trim_start().replace("**", "")).collect()
+    });
+    ui.set_width((window.x - 110.0).min(720.0));
+    title(ui, "Credits", 20.0);
+    let source = |ui: &mut Ui, name: &str, page: &str, text: &str, license: &str, terms: &str| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            if link(ui, name).clicked() {
+                web(ui, page);
+            }
+            soft_short(ui, text);
+            if link(ui, license).clicked() {
+                web(ui, terms);
+            }
+        });
+    };
+    source(
+        ui,
+        "PCGamingWiki",
+        "https://www.pcgamingwiki.com/",
+        "knows where games keep their files. Its text is shared under",
+        "CC BY-NC-SA 3.0",
+        "https://creativecommons.org/licenses/by-nc-sa/3.0/",
+    );
+    source(
+        ui,
+        "Ludusavi Manifest",
+        "https://github.com/mtkennerly/ludusavi-manifest",
+        "turns that into the list this app downloads. Its license is",
+        "MIT",
+        "https://github.com/mtkennerly/ludusavi-manifest/blob/master/LICENSE",
+    );
+    ui.add_space(4.0);
+    head(ui, "Parts written by others");
+    let height = (window.y - 290.0).clamp(120.0, 380.0);
+    let row = ui.text_style_height(&egui::TextStyle::Small);
+    ScrollArea::both().max_height(height).min_scrolled_height(height).auto_shrink(false).show_rows(ui, row, LINES.len(), |ui, rows| {
+        for line in &LINES[rows] {
+            ui.add(egui::Label::new(RichText::new(line).small()).extend());
+        }
+    });
+    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+        if button(ui, "Close", Look::Plain, true).clicked() {
             presses.push(Press::No);
         }
     });

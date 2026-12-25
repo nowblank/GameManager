@@ -317,6 +317,30 @@ fn a_running_game_is_explained() {
     assert!(s.result().1);
     assert!(s.shows("is still running"));
     s.picture("running");
+
+    // When nobody can tell, it's treated as running.
+    t.w.programs.lock().unwrap().clear();
+    t.w.blind.store(true, SeqCst);
+    let before = t.snapshot();
+    s.press("Reset settings");
+    s.press("Reset settings");
+    assert!(s.result().1);
+    assert!(s.shows("couldn't check whether Space Farm is running"));
+    assert_eq!(t.snapshot(), before);
+}
+
+#[test]
+fn the_credits_name_every_license() {
+    let t = Test::full();
+    let mut s = t.open(Theme::Dark);
+    s.press("Credits");
+    for text in ["PCGamingWiki", "CC BY-NC-SA 3.0", "Ludusavi Manifest", "MIT", "Close"] {
+        assert!(s.can_press(text), "{text}");
+    }
+    assert!(s.shows("Parts written by others"));
+    s.picture("credits");
+    s.press("Close");
+    assert!(s.app().dialog.is_none());
 }
 
 #[test]

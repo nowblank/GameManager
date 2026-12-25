@@ -99,6 +99,8 @@ pub struct Which {
 pub enum Dialog {
     Review(Box<Review>),
     Which(Which),
+    /// Who made the parts and the list.
+    Credits,
 }
 
 /// What a button press asks for. The window is drawn first, and then this is done.
@@ -111,6 +113,7 @@ pub enum Press {
     TogglePractice,
     BackupsFolder,
     UpdateList,
+    Credits,
     CloseProblem,
     CloseResult,
     ChangeMatch,
@@ -462,6 +465,7 @@ impl App {
                 self.shell.show_folder(&self.pc.backups.folder);
             }
             Press::UpdateList => self.update_list(),
+            Press::Credits => self.dialog = Some(Dialog::Credits),
             Press::CloseProblem => self.problem = None,
             Press::CloseResult => {
                 if let Some(e) = self.selected.clone().and_then(|k| self.entry_mut(&k)) {

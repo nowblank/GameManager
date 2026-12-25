@@ -81,6 +81,6 @@ mod tests {
         let pc = crate::this_pc();
         let got = (pc.find_games)();
         assert!(got.found.problems.is_empty(), "{:?}", got.found.problems);
-        assert!(gm_core::running::all().len() > 5);
+        assert!(gm_core::running::all().unwrap().len() > 5);
     }
 }
