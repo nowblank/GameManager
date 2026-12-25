@@ -1,0 +1,32 @@
+[package]
+name = "gm-windows"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Game Manager for Windows"
+build = "build.rs"
+
+[lib]
+path = "lib.rs"
+
+[[bin]]
+name = "GameManager"
+path = "main.rs"
+
+[dependencies]
+gm-core.workspace = true
+quick-xml = "0.43"
+regex = "1"
+
+[target.'cfg(windows)'.dependencies]
+gm-window.workspace = true
+winreg = "0.56"
+base64 = "0.22"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell"] }
+
+[build-dependencies]
+winresource = "0.1"
+
+[dev-dependencies]
+gm-testing.workspace = true
+serde_json.workspace = true

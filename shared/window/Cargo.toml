@@ -1,0 +1,19 @@
+[package]
+name = "gm-window"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "The window of Game Manager, the same on every system."
+
+[dependencies]
+chrono.workspace = true
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "default_fonts", "links", "system_fonts", "wayland", "wgpu", "x11"] }
+gm-core.workspace = true
+pollster = "1"
+rfd = "0.18"
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+egui_kittest = { version = "0.38", features = ["wgpu", "eframe"] }
+gm-testing.workspace = true

@@ -1,0 +1,446 @@
+//! Opens the real window on a made-up computer and presses the real buttons.
+
+use eframe::egui::{self, Theme, accesskit::Role};
+use egui_kittest::{Harness, kittest::NodeT, kittest::Queryable};
+use gm_core::backup::State;
+use gm_core::folders::Anchor;
+use gm_core::list_store::{Answer, ListStore, Web};
+use gm_core::pc::{Installed, Pc};
+use gm_core::registry::MemoryRegistry;
+use gm_core::running::Program;
+use gm_core::stores::{Found, Game, Store};
+use gm_testing::{FaultyOps, World};
+use gm_window::App;
+use gm_window::app::{Dialog, Press};
+use gm_window::settings::Settings;
+use gm_window::shell::{Pick, Shell, Waiting};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+const LIST: &str = "
+Space Farm:
+  cloud: { steam: true }
+  files:
+    <winAppData>/Space Farm: { tags: [config] }
+    <winAppData>/Space Farm/Slots: { tags: [save] }
+    <winAppData>/Space Farm/data.bin: {}
+    <base>/config: { tags: [config] }
+    <winDir>/farm.ini: { tags: [config] }
+  steam: { id: 100 }
+Moon Farm (2005): { files: { <winDocuments>/Moon Farm: { tags: [config, save] } } }
+Moon Farm (2012): {}
+";
+
+struct FakeWeb(Arc<AtomicBool>);
+
+impl Web for FakeWeb {
+    fn get(&self, _: Option<&str>) -> io::Result<Answer> {
+        if self.0.load(SeqCst) {
+            return Err(io::Error::other("offline"));
+        }
+        let mut text = LIST.to_owned();
+        (0..1000).for_each(|i| text += &format!("Filler {i}: {{}}\n"));
+        Ok(Answer::New { text, tag: None })
+    }
+}
+
+#[derive(Default)]
+struct FakeShell {
+    pick: Mutex<Option<PathBuf>>,
+    suggested: Mutex<String>,
+    opened: Mutex<Vec<PathBuf>>,
+}
+
+impl Shell for FakeShell {
+    fn pick(&self, what: Pick) -> Waiting {
+        if let Pick::ExportTo(name) = what {
+            *self.suggested.lock().unwrap() = name;
+        }
+        let path = self.pick.lock().unwrap().clone();
+        Box::new(move || path)
+    }
+
+    fn show_folder(&self, folder: &Path) {
+        self.opened.lock().unwrap().push(folder.to_path_buf());
+    }
+}
+
+struct Test {
+    w: World,
+    shell: Arc<FakeShell>,
+    offline: Arc<AtomicBool>,
+    games: Vec<Game>,
+}
+
+impl Test {
+    fn empty() -> Test {
+        Test { w: World::windows(), shell: Arc::default(), offline: Arc::default(), games: vec![] }
+    }
+
+    fn full() -> Test {
+        let mut t = Test::empty();
+        t.games = vec![t.w.game.clone()];
+        for (id, name) in [("11", "Harbor Lights"), ("12", "Tiny Rail Yard"), ("13", "Moon Farm")] {
+            t.games.push(Game::new(Store::Gog, id, name, Some(t.w.dir(&format!("D/GOG/{name}")))));
+        }
+        t.w.file(Anchor::Roaming, "Space Farm/options.ini", "volume=1");
+        t.w.file(Anchor::Roaming, "Space Farm/controls.ini", "jump=space");
+        t.w.file(Anchor::Roaming, "Space Farm/Slots/one.dat", "level 40");
+        t.w.file(Anchor::Roaming, "Space Farm/data.bin", "?");
+        t.w.file(Anchor::Install, "config/default.ini", "came with the game");
+        t
+    }
+
+    fn open(&self, theme: Theme) -> Screen {
+        let (games, steam) = (self.games.clone(), self.w.steam.clone());
+        let pc = Pc {
+            folders: self.w.folders.clone(),
+            registry: Box::new(MemoryRegistry::default()),
+            running: Box::new(self.w.running()),
+            ops: Box::new(FaultyOps::default()),
+            find_games: Box::new(move || Installed { found: Found { games: games.clone(), problems: vec![] }, steam: Some(steam.clone()) }),
+            after_change: |_| {},
+            data_dir: self.w.app.clone(),
+            lists: ListStore::new(self.w.app.join("List"), Box::new(FakeWeb(self.offline.clone()))).impatient(),
+            backups: Pc::backups_in(&self.w.app),
+        };
+        let shell = self.shell.clone();
+        let builder = Harness::builder().with_size([1100.0, 760.0]).with_theme(theme).with_max_steps(200);
+        let mut s = Screen(builder.build_eframe(move |cc| App::new(pc, shell, &cc.egui_ctx)));
+        s.settle();
+        s
+    }
+
+    fn snapshot(&self) -> Vec<(String, String)> {
+        self.w.snapshot().into_iter().collect()
+    }
+}
+
+struct Screen(Harness<'static, App>);
+
+impl Screen {
+    fn app(&self) -> &App {
+        self.0.state()
+    }
+
+    /// Draws until all work in the background is done.
+    fn settle(&mut self) {
+        for _ in 0..2000 {
+            self.0.step();
+            let a = self.app();
+            if a.waiting == 0 && !a.looking && a.busy.is_none() && !a.picking {
+                self.0.run_steps(12);
+                if self.app().waiting == 0 {
+                    return;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("the window never settled");
+    }
+
+    /// Presses the topmost button with this text, the way a mouse does.
+    fn press(&mut self, text: &str) {
+        let at = |s: &Screen| s.0.query_all_by_role_and_label(Role::Button, text).rfind(|n| !n.accesskit_node().is_disabled()).map(|n| n.rect().center());
+        let found = at(self).unwrap_or_else(|| panic!("no button \"{text}\" to press"));
+        if found.y > 750.0 {
+            self.0.hover_at(egui::pos2(700.0, 400.0));
+            self.0.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, 700.0 - found.y - 60.0), phase: egui::TouchPhase::Move, modifiers: Default::default(), source: egui::MouseWheelSource::Wheel });
+            self.0.run_steps(40);
+        }
+        let p = at(self).unwrap();
+        assert!(p.y < 760.0, "\"{text}\" is off the screen");
+        self.0.hover_at(p);
+        self.0.run_steps(2);
+        self.0.drag_at(p);
+        self.0.run_steps(1);
+        self.0.drop_at(p);
+        self.settle();
+    }
+
+    fn can_press(&self, text: &str) -> bool {
+        self.0.query_all_by_role_and_label(Role::Button, text).any(|n| !n.accesskit_node().is_disabled())
+    }
+
+    fn shows(&self, text: &str) -> bool {
+        self.0.query_all_by_label_contains(text).next().is_some()
+    }
+
+    fn tick(&mut self, text: &str) {
+        let p = self.0.query_all_by_role_and_label(Role::CheckBox, text).last().unwrap().rect().left_center() + egui::vec2(9.0, 0.0);
+        self.0.drag_at(p);
+        self.0.run_steps(1);
+        self.0.drop_at(p);
+        self.settle();
+    }
+
+    fn result(&self) -> (String, bool) {
+        let r = self.app().current().unwrap().result.clone().expect("no message about what happened");
+        (r.text, r.problem)
+    }
+
+    fn review(&self) -> &gm_window::review::Review {
+        match &self.app().dialog {
+            Some(Dialog::Review(r)) => r,
+            _ => panic!("no review is open"),
+        }
+    }
+
+    /// Saves a picture to look at, when `GM_PICTURES` names a folder.
+    fn picture(&mut self, name: &str) {
+        let Some(folder) = std::env::var_os("GM_PICTURES").map(PathBuf::from) else { return };
+        fs::create_dir_all(&folder).unwrap();
+        self.0.remove_cursor();
+        self.0.run_steps(20);
+        self.0.render().unwrap().save(folder.join(format!("{name}.png"))).unwrap();
+    }
+}
+
+fn reset_then_restore(theme: Theme) {
+    let t = Test::full();
+    let before = t.snapshot();
+    let mut s = t.open(theme);
+    let end = if theme == Theme::Dark { "-dark" } else { "" };
+    assert_eq!(s.app().entries.iter().map(|e| e.game.name.as_str()).collect::<Vec<_>>(), ["Harbor Lights", "Moon Farm", "Space Farm", "Tiny Rail Yard"]);
+    s.press("Space Farm");
+    assert!(s.shows("Found 2 files"));
+    s.picture(&format!("page{end}"));
+    s.press("Reset settings");
+    assert_eq!(s.review().lines.iter().map(|l| l.ticked).collect::<Vec<_>>(), [true, false]); // The one in the install folder starts unticked.
+    assert_eq!(s.review().kept.len(), 2);
+    s.picture(&format!("review{end}"));
+    assert_eq!(t.snapshot(), before, "nothing may happen before the yes");
+    s.press("Reset settings");
+    let (text, problem) = s.result();
+    assert!(!problem && text.contains("2 files"), "{text}");
+    assert!(!t.w.path(Anchor::Roaming, "Space Farm/options.ini").exists());
+    assert!(t.w.path(Anchor::Roaming, "Space Farm/Slots/one.dat").exists());
+    assert!(t.w.path(Anchor::Install, "config/default.ini").exists());
+    assert!(!s.can_press("Export") && s.can_press("Export saves"));
+    s.picture(&format!("after{end}"));
+    s.press("Restore");
+    s.press("Restore");
+    assert!(s.result().0.contains("restored"));
+    assert_eq!(t.snapshot(), before);
+}
+
+#[test]
+fn reset_then_restore_in_light_colours() {
+    reset_then_restore(Theme::Light);
+}
+
+#[test]
+fn reset_then_restore_in_dark_colours() {
+    reset_then_restore(Theme::Dark);
+}
+
+#[test]
+fn cancel_changes_nothing_and_clear_everything_needs_the_tick() {
+    let t = Test::full();
+    let before = t.snapshot();
+    let mut s = t.open(Theme::Light);
+    s.press("Space Farm");
+    s.press("Reset settings");
+    s.press("Cancel");
+    assert!(s.app().dialog.is_none());
+    s.press("Reset settings");
+    s.0.key_press(egui::Key::Escape);
+    s.settle();
+    assert!(s.app().dialog.is_none());
+    s.press("Clear everything");
+    s.picture("clear");
+    assert!(!s.can_press("Clear everything"));
+    s.0.state_mut().press(Press::Yes);
+    s.settle();
+    assert_eq!(t.snapshot(), before);
+    s.tick("I understand that my saves for this game will be cleared");
+    s.press("Clear everything");
+    assert!(!s.result().1, "{}", s.result().0);
+    assert!(!t.w.path(Anchor::Roaming, "Space Farm").exists());
+    assert!(t.w.path(Anchor::Install, "config/default.ini").exists());
+}
+
+#[test]
+fn unticking_everything_leaves_nothing_to_press() {
+    let t = Test::full();
+    let mut s = t.open(Theme::Light);
+    s.press("Space Farm");
+    s.press("Reset settings");
+    let line = s.review().lines[0].title.clone();
+    s.tick(&line);
+    assert!(s.shows("Nothing is ticked") && !s.can_press("Reset settings"));
+}
+
+#[test]
+fn export_then_import() {
+    let t = Test::full();
+    let mut s = t.open(Theme::Light);
+    s.press("Space Farm");
+    let zip = t.w.app.join("my saves");
+    *t.shell.pick.lock().unwrap() = Some(zip.clone());
+    s.press("Export saves");
+    s.press("Choose where to save it");
+    assert!(!s.result().1, "{}", s.result().0);
+    assert!(t.shell.suggested.lock().unwrap().starts_with("Space Farm saves 2"));
+    let zip = zip.with_extension("zip");
+    assert!(zip.is_file());
+    let save = t.w.file(Anchor::Roaming, "Space Farm/Slots/one.dat", "level 1");
+    *t.shell.pick.lock().unwrap() = Some(zip);
+    s.press("Import saves");
+    assert!(s.review().intro.contains("2 files you have now will be replaced"));
+    s.picture("import");
+    s.press("Import saves");
+    assert!(s.result().0.contains("imported"), "{}", s.result().0);
+    assert_eq!(fs::read_to_string(save).unwrap(), "level 40");
+    // Any other file is turned away in plain words.
+    *t.shell.pick.lock().unwrap() = Some(t.w.path(Anchor::Install, "config/default.ini"));
+    s.press("Import saves");
+    assert!(s.result().1 && s.result().0.contains("Export saves"));
+    // Closing the file dialog without a choice does nothing.
+    *t.shell.pick.lock().unwrap() = None;
+    s.press("Import saves");
+    assert!(s.app().dialog.is_none());
+}
+
+#[test]
+fn a_running_game_is_explained() {
+    let t = Test::full();
+    let mut s = t.open(Theme::Light);
+    s.press("Space Farm");
+    t.w.programs.lock().unwrap().push(Program { name: "farm".into(), path: Some(t.w.path(Anchor::Install, "farm.exe")), command: vec![] });
+    s.press("Reset settings");
+    s.press("Reset settings");
+    assert!(s.result().1);
+    assert!(s.shows("is still running"));
+    s.picture("running");
+}
+
+#[test]
+fn a_title_shared_by_two_games_is_asked_about_and_remembered() {
+    let t = Test::full();
+    t.w.file(Anchor::Documents, "Moon Farm/all.dat", "x");
+    let mut s = t.open(Theme::Light);
+    s.press("Moon Farm");
+    s.press("Pick the game");
+    s.picture("which-game");
+    s.press("Moon Farm (2005)");
+    assert!(s.app().dialog.is_none());
+    assert_eq!(s.app().current().unwrap().game.name, "Moon Farm");
+    assert!(!s.can_press("Reset settings"), "settings and saves are together, so there's no safe reset");
+    assert_eq!(Settings::load(&t.w.app).matches["Gog:13"], "Moon Farm (2005)");
+}
+
+#[test]
+fn the_practice_game_works_with_no_games_and_no_internet() {
+    let t = Test::empty();
+    t.offline.store(true, SeqCst);
+    let mut s = t.open(Theme::Light);
+    assert!(s.shows("internet") && s.app().entries.is_empty());
+    s.picture("empty");
+    s.press("Try a practice game");
+    // The practice game sits where this system keeps things, which this made-up Windows only has on Windows.
+    if !cfg!(windows) {
+        return assert!(s.app().problem.is_some());
+    }
+    s.press("Reset settings");
+    s.press("Reset settings");
+    assert!(s.result().0.contains("Try Restore below"));
+    let folder = t.w.path(Anchor::Local, "Game Manager Practice Game");
+    assert_eq!(fs::read_dir(folder.join("Saves")).unwrap().count(), 2);
+    assert!(!folder.join("settings.ini").exists());
+    s.press("Remove practice game");
+    assert!(s.app().entries.is_empty() && !folder.exists());
+}
+
+#[test]
+fn an_interrupted_step_is_offered_back_at_the_next_start() {
+    let t = Test::full();
+    let before = t.snapshot();
+    let mut s = t.open(Theme::Light);
+    s.press("Space Farm");
+    s.press("Reset settings");
+    s.press("Reset settings");
+    drop(s);
+    // As if the power went out before the last note was written.
+    let mut b = t.w.backups.list().remove(0);
+    b.state = State::Changing;
+    t.w.backups.save(&b).unwrap();
+    let mut s = t.open(Theme::Light);
+    assert!(s.review().title.contains("didn't finish"));
+    s.picture("interrupted");
+    s.press("Put everything back");
+    assert!(s.result().0.contains("back as it was"));
+    assert_eq!(t.snapshot(), before);
+    drop(s);
+    assert!(t.open(Theme::Light).app().dialog.is_none());
+}
+
+#[test]
+fn adding_a_shared_folder_as_a_game_is_refused() {
+    let t = Test::full();
+    let mut s = t.open(Theme::Light);
+    for bad in [t.w.folders.get(Anchor::Documents).unwrap().to_path_buf(), t.w.root.join("Users")] {
+        *t.shell.pick.lock().unwrap() = Some(bad);
+        s.press("Add game");
+        assert!(s.app().problem.is_some());
+        s.press("Close");
+        assert!(s.app().problem.is_none());
+    }
+    assert_eq!(s.app().entries.len(), 4);
+    *t.shell.pick.lock().unwrap() = Some(t.w.dir("D/Loose/Old Pinball"));
+    s.press("Add game");
+    s.press("Cancel"); // It asks which game this is.
+    assert_eq!(s.app().current().unwrap().game.name, "Old Pinball");
+    assert_eq!(Settings::load(&t.w.app).added.len(), 1);
+    // Adding the same one again only shows it.
+    s.press("Space Farm");
+    s.press("Add game");
+    assert_eq!(s.app().current().unwrap().game.name, "Old Pinball");
+    assert_eq!(s.app().entries.len(), 5);
+}
+
+#[test]
+fn a_deleted_backup_is_gone_and_folders_open() {
+    let t = Test::full();
+    let mut s = t.open(Theme::Light);
+    s.press("Space Farm");
+    s.press("Open save folder");
+    assert_eq!(t.shell.opened.lock().unwrap()[0], t.w.path(Anchor::Roaming, "Space Farm"));
+    s.press("Reset settings");
+    s.press("Reset settings");
+    s.press("Delete");
+    s.press("Cancel");
+    assert_eq!(t.w.backups.list().len(), 1);
+    s.press("Delete");
+    s.press("Delete backup");
+    assert!(t.w.backups.list().is_empty() && s.app().current().unwrap().backups.is_empty());
+}
+
+#[test]
+fn a_crash_inside_never_leaves_the_window_stuck() {
+    let t = Test::full();
+    let mut s = t.open(Theme::Light);
+    s.0.state_mut().press(Press::Select("Steam:100".into()));
+    s.settle();
+    s.0.state_mut().crash_for_test();
+    s.settle();
+    assert!(s.app().is_idle() && s.app().problem.as_ref().unwrap().contains("unexpected"));
+    s.press("Reset settings");
+}
+
+#[test]
+fn many_games_and_long_names_still_fit() {
+    let mut t = Test::full();
+    for i in 0..500 {
+        t.games.push(Game::new(Store::Epic, i.to_string(), format!("A game with a very long name that never seems to end, part {i}"), None));
+    }
+    let mut s = t.open(Theme::Light);
+    s.0.state_mut().filter = "part 49".into();
+    s.settle();
+    s.picture("many");
+    assert!(s.shows("part 499") && !s.shows("Harbor Lights"));
+}
