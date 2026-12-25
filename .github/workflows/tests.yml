@@ -80,10 +80,13 @@ jobs:
       - name: Open the program, let it find the game, and close it
         run: |
           (Get-FileHash out\GameManager.exe).Hash.ToLower()
-          $p = Start-Process out\GameManager.exe -ArgumentList '--check', 'seen' -PassThru -Wait
+          $p = Start-Process out\GameManager.exe -ArgumentList '--check', 'seen' -PassThru -Wait -RedirectStandardError errors.txt
+          Get-Content errors.txt
           if (Test-Path seen\window.txt) { Get-Content seen\window.txt }
           if ($p.ExitCode -ne 0) { throw "It ended with code $($p.ExitCode)" }
           if (-not (Select-String -Path seen\window.txt -SimpleMatch 'Stardew Valley (Steam:413150, 2 places)')) { throw "It didn't find the game" }
+      - name: Press the buttons of the finished program
+        run: .github\press-buttons.ps1 -Program "$PWD\out\GameManager.exe" -Data "$env:APPDATA\StardewValley"
 
   linux-build:
     name: Build the Linux program

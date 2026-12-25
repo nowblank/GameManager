@@ -37,7 +37,8 @@ fn graphics(simple: bool) -> WgpuSetup {
 /// Two copies working on the same files at once would be asking for trouble.
 fn only_copy(data_dir: &Path) -> Option<File> {
     fs::create_dir_all(data_dir).ok()?;
-    let lock = File::options().create(true).append(true).open(data_dir.join("open.lock")).ok()?;
+    // Windows only lets a file be locked when it was opened for reading or writing, and "append" is neither.
+    let lock = File::options().create(true).truncate(false).read(true).write(true).open(data_dir.join("open.lock")).ok()?;
     lock.try_lock().ok()?;
     Some(lock)
 }
@@ -54,7 +55,9 @@ pub fn run(pc: Pc) -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let check = args.iter().position(|a| a == "--check").and_then(|i| args.get(i + 1)).map(check::Check::new);
     let Some(_lock) = only_copy(&pc.data_dir) else {
-        tell("Game Manager is already open, or its folder can't be used.");
+        let text = "Game Manager is already open, or its folder can't be used.";
+        // Nobody is there to close a message on GitHub's machines.
+        if check.is_some() { eprintln!("{text}") } else { tell(text) }
         return ExitCode::FAILURE;
     };
     let mut options = eframe::NativeOptions { centered: true, ..Default::default() };
@@ -111,5 +114,20 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         self.draw(ui);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_one_copy_at_a_time() {
+        let dir = std::env::temp_dir().join(format!("gm-lock-{}", std::process::id()));
+        let first = only_copy(&dir).expect("the first copy opens");
+        assert!(only_copy(&dir).is_none());
+        drop(first);
+        assert!(only_copy(&dir).is_some());
+        fs::remove_dir_all(dir).unwrap();
     }
 }
