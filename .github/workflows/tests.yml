@@ -1,0 +1,25 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Files, backups, registry and stores
+        run: dotnet run --project tests/GameManager.Tests
+      - name: The window and its buttons
+        run: dotnet run --project tests/GameManager.UiTests
+      - name: The finished program builds
+        run: dotnet publish src/GameManager.App -c Release -r win-x64 -o out
