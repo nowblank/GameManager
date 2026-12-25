@@ -140,6 +140,8 @@ fn broad_or_odd_places_are_refused_on_linux() {
     }
 }
 
+/// Some of these names can't exist on Windows.
+#[cfg(unix)]
 #[test]
 fn real_places_are_accepted_on_linux() {
     let w = World::linux();
@@ -182,13 +184,15 @@ fn broad_or_odd_places_are_refused_on_a_mac() {
     ] {
         w.file(Anchor::UserLibrary, f, "x");
     }
+    w.file(Anchor::UserConfig, "git/config", "x");
+    w.file(Anchor::UserHome, ".ssh/id", "x");
     for path in [
         "<home>/Library", "<home>/Library/*", "<home>/Library/**", "<home>/Library/Application Support", "<home>/Library/Application Support/*",
         "<home>/Library/Application Support/**/x", "<home>/Library/Application Support/Steam", "<home>/Library/Application Support/Google",
         "<home>/Library/Application Support/com.apple.TCC", "<home>/Library/Preferences", "<home>/Library/Preferences/*.plist",
         "<home>/Library/Preferences/com.apple.finder.plist", "<home>/Library/Containers/com.apple.Notes", "<home>/Library/Keychains", "<home>/Library/Mail",
         "<home>/Library/Mobile Documents/x", "<home>/Library/Group Containers/x", "<home>/Library/*/x", "<home>/Movies/x", "<home>/Applications",
-        "/Applications", "/Library/Preferences/x",
+        "/Applications", "/Library/Preferences/x", "<home>/.config", "<home>/.config/*", "<home>/.config/git", "<home>/.local/share", "<home>/.ssh",
     ] {
         let s = w.scan(&data(&[l(path, "settings")]));
         assert!(s.groups.is_empty(), "{path} found {:?}", files(&s));
@@ -207,9 +211,13 @@ fn real_places_are_accepted_on_a_mac() {
         w.file(Anchor::UserLibrary, "RenPy/SpaceFarm-12/persistent", "x"),
         w.file(Anchor::UserLibrary, "PCX/a.ini", "x"),
         w.file(Anchor::UserDocuments, "Space Farm/a.ini", "x"),
+        w.file(Anchor::UserConfig, "SpaceFarm/a.ini", "x"),
+        w.file(Anchor::UserData, "SpaceFarm/a.ini", "x"),
     ];
     want.sort();
     let s = w.scan(&data(&[
+        l("<home>/.config/SpaceFarm", "settings:mac"),
+        l("<home>/.local/share/SpaceFarm", "settings:mac"),
         l("<home>/Library/Application Support/Space Farm", "settings:mac"),
         l("<home>/Library/Application Support/Epic/SpaceFarm/Saved/Config", "settings:mac"),
         l("<home>/Library/Preferences/com.maker.spacefarm.plist", "settings:mac"),
@@ -355,6 +363,8 @@ fn a_game_used_both_ways_shows_both() {
     assert_eq!(s.groups.len(), 3);
 }
 
+/// Wine makes such links, and it doesn't run on Windows.
+#[cfg(unix)]
 #[test]
 fn a_wine_folder_that_leads_to_the_whole_home_is_not_used() {
     let w = World::linux();

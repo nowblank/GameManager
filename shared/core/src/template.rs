@@ -76,8 +76,14 @@ const LINUX: &[(&str, Anchor)] = &[
     ("<home>", Anchor::UserHome),
 ];
 
-const MAC: &[(&str, Anchor)] =
-    &[("<home>/Library", Anchor::UserLibrary), ("<home>/Documents", Anchor::UserDocuments), ("<home>", Anchor::UserHome)];
+/// Games made with tools from Linux use its two folders on a Mac too.
+const MAC: &[(&str, Anchor)] = &[
+    ("<home>/Library", Anchor::UserLibrary),
+    ("<home>/.config", Anchor::UserConfig),
+    ("<home>/.local/share", Anchor::UserData),
+    ("<home>/Documents", Anchor::UserDocuments),
+    ("<home>", Anchor::UserHome),
+];
 
 const ANYWHERE: &[(&str, Anchor)] = &[("<base>", Anchor::Install), ("<root>/<game>", Anchor::Install), ("<root>/userdata", Anchor::Steam)];
 
@@ -327,8 +333,15 @@ impl Walk<'_> {
             let want = names::fold(name);
             return Ok(self.entries(folder)?.into_iter().filter(|(_, n, _)| names::fold(n) == want).map(|(p, _, d)| (p, d)).collect());
         }
-        let path = folder.join(name);
-        Ok(match fs::symlink_metadata(&path) {
+        let mut path = folder.join(name);
+        let found = fs::symlink_metadata(&path);
+        if found.is_ok() && names::HOST_FOLDS {
+            // Use the capitals on the disk, not those in the list, so that a restored file keeps its name.
+            let want = names::fold(name);
+            let real = fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.file_name()).find(|n| n.to_str().is_some_and(|n| names::fold(n) == want));
+            path = real.map_or(path, |n| folder.join(n));
+        }
+        Ok(match found {
             // A link is still reported, so that the guard can turn it away and say why.
             Ok(m) if names::is_link(&m) => vec![(path, false)],
             Ok(m) => vec![(path, m.is_dir())],

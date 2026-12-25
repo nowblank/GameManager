@@ -47,7 +47,7 @@ impl World {
         }
         let steam = made(root.join("Program Files").join("Steam"));
         let install = made(steam.join("steamapps").join("common").join("Space Farm"));
-        let app = made(folders.get(Anchor::Local).or(folders.get(Anchor::UserData)).or(folders.get(Anchor::UserLibrary)).unwrap().join("GameManager"));
+        let app = made(folders.get(Anchor::Local).or(folders.get(Anchor::UserLibrary)).or(folders.get(Anchor::UserData)).unwrap().join("GameManager"));
         World {
             backups: BackupStore { folder: app.join("Backups") },
             game: Game { steam: Some(steam.clone()), ..Game::new(Store::Steam, "100", "Space Farm", Some(install)) },
@@ -99,6 +99,8 @@ impl World {
             let home = root.join("Users").join("tester");
             f.at = BTreeMap::from([
                 (Anchor::UserLibrary, home.join("Library")),
+                (Anchor::UserConfig, home.join(".config")),
+                (Anchor::UserData, home.join(".local").join("share")),
                 (Anchor::UserDocuments, home.join("Documents")),
                 (Anchor::UserHome, home),
             ]);

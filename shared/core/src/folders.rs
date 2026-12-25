@@ -23,9 +23,9 @@ pub enum Anchor {
     // Linux and Mac.
     UserHome,
     UserDocuments,
-    /// `~/.config` on Linux.
+    /// `~/.config`, on Linux and for some games on a Mac.
     UserConfig,
-    /// `~/.local/share` on Linux.
+    /// `~/.local/share`, on Linux and for some games on a Mac.
     UserData,
     /// `~/Library` on a Mac.
     UserLibrary,

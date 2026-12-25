@@ -11,7 +11,14 @@ pub fn this_pc() -> Option<Folders> {
     protected.push("/Applications".into());
     Some(Folders {
         user: env::var("USER").unwrap_or_default(),
-        at: [(Anchor::UserLibrary, home.join("Library")), (Anchor::UserDocuments, home.join("Documents")), (Anchor::UserHome, home)].into(),
+        at: [
+            (Anchor::UserLibrary, home.join("Library")),
+            (Anchor::UserConfig, home.join(".config")),
+            (Anchor::UserData, home.join(".local/share")),
+            (Anchor::UserDocuments, home.join("Documents")),
+            (Anchor::UserHome, home),
+        ]
+        .into(),
         protected,
         ..Folders::default()
     })
