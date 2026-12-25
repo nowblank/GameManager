@@ -8,18 +8,34 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal --target x86_64-pc-windows-gnu && rustup default stable
-      - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64 && CARGO_PROFILE_RELEASE_STRIP=false CARGO_PROFILE_RELEASE_DEBUG=1 bash windows/package.sh
+      - run: |
+          sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
+          mkdir small && cd small && cargo init --name small -q . && printf '[workspace]\n[profile.release]\ndebug=1\n' >> Cargo.toml
+          mkdir ../look
+          T="--release --target x86_64-pc-windows-gnu"; O=target/x86_64-pc-windows-gnu/release/small.exe
+          cargo build -q $T; cp $O ../look/small-plain.exe
+          RUSTFLAGS="-C link-arg=-Wl,--no-insert-timestamp" cargo build -q $T; cp $O ../look/small-notime.exe
+          CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 cargo build -q $T; cp $O ../look/small-thin.exe
+          cd .. && export CARGO_PROFILE_RELEASE_STRIP=false CARGO_PROFILE_RELEASE_DEBUG=1
+          bash windows/package.sh; cp out/GameManager.exe look/full.exe
+          cargo build --release --locked -p gm-windows --target x86_64-pc-windows-gnu; cp target/x86_64-pc-windows-gnu/release/GameManager.exe look/time.exe
+          CARGO_PROFILE_RELEASE_LTO=off cargo build --release --locked -p gm-windows --target x86_64-pc-windows-gnu; cp target/x86_64-pc-windows-gnu/release/GameManager.exe look/nolto.exe
       - uses: actions/upload-artifact@v4
-        with: { name: look, path: out, retention-days: 1 }
+        with: { name: look, path: look, retention-days: 1 }
   run:
     needs: gnu
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: look, path: out }
+        with: { name: look, path: look }
       - run: |
-          & C:\mingw64\bin\gdb.exe -batch -ex run -ex 'bt 12' -ex 'info registers' -ex 'x/6i $rip' --args out\GameManager.exe --check seen-gdb 2>&1 | Select-String -NotMatch 'symtab|New Thread' | Select-Object -First 140
+          foreach ($f in Get-ChildItem look\*.exe) {
+            $p = Start-Process $f.FullName -ArgumentList '--check', "seen-$($f.BaseName)" -PassThru -Wait -RedirectStandardError errors.txt
+            Write-Host "== $($f.Name) ended with $($p.ExitCode)"; Get-Content errors.txt
+          }
+          Set-Content look.gdb "run --check seen-gdb`nbt 12`ninfo registers`nx/12i `$rip-24`nx/4gx `$rsp`ninfo sharedlibrary`ninfo files"
+          & C:\mingw64\bin\gdb.exe -batch -x look.gdb look\full.exe 2>&1 | Select-String -NotMatch 'symtab|New Thread' | Select-Object -First 200
         timeout-minutes: 10
   msvc:
     runs-on: windows-latest
