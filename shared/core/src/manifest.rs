@@ -128,8 +128,14 @@ impl Reader<'_> {
     fn game_field(&mut self, key: &str, game: &mut GameData, alias: &mut Option<String>) -> Outcome {
         match key {
             "alias" => *alias = self.scalar()?,
-            "files" => self.map(&mut |r, path| Ok(game.files.extend(r.location(path)?)))?,
-            "registry" => self.map(&mut |r, path| Ok(game.registry.extend(r.location(path)?)))?,
+            "files" => self.map(&mut |r, path| {
+                game.files.extend(r.location(path)?);
+                Ok(())
+            })?,
+            "registry" => self.map(&mut |r, path| {
+                game.registry.extend(r.location(path)?);
+                Ok(())
+            })?,
             "installDir" => self.map(&mut |r, dir| {
                 game.install_dirs.push(dir);
                 r.ignore()

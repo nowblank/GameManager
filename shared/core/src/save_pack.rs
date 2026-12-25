@@ -77,6 +77,12 @@ impl Drop for Staging {
     }
 }
 
+/// This keeps the parts of a preview together. Without it, a thread that only uses `files` would take just those along,
+/// and the unpacked copies would be gone before they're used.
+impl Drop for Preview {
+    fn drop(&mut self) {}
+}
+
 impl Preview {
     pub fn staging(&self) -> &Path {
         &self.staging.0

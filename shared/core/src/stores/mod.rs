@@ -6,6 +6,7 @@ pub mod heroic;
 pub mod steam;
 pub mod vdf;
 
+use crate::backup::Backup;
 use crate::folders::Folders;
 use crate::names;
 use serde::{Deserialize, Serialize};
@@ -50,6 +51,10 @@ impl Store {
         format!("{self:?}")
     }
 
+    pub fn from_code(code: &str) -> Option<Store> {
+        serde_json::from_value(code.into()).ok()
+    }
+
     /// Whether this is the store that the location list means.
     pub fn is_listed_as(self, name: &str) -> bool {
         match self {
@@ -89,6 +94,19 @@ impl Game {
 
     pub fn key(&self) -> String {
         format!("{}:{}", self.store.code(), self.id)
+    }
+
+    /// The game a backup was made for, when the game itself is no longer installed.
+    pub fn from_backup(b: &Backup) -> Game {
+        let (store, id) = b.game_key.split_once(':').unwrap_or(("", &b.game_key));
+        let install = b.install_dir.clone().filter(|d| d.is_dir());
+        let mut game = Game::new(Store::from_code(store).unwrap_or(Store::Other), id, &b.game_name, install);
+        if !b.places.is_empty() {
+            // Only the folders that are still there, so that a restore can't build up a Proton folder from nothing.
+            let at = b.places.iter().filter(|(_, p)| p.is_dir()).map(|(a, p)| (*a, p.clone())).collect();
+            game.folders = Some(Folders { at, ..Folders::default() });
+        }
+        game
     }
 
     pub fn store_text(&self) -> String {
