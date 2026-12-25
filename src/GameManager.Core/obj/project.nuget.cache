@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "dgSpecHash": "LcHQhG1PiLw=",
+  "success": true,
+  "projectFilePath": "/home/claude/gamemanager/src/GameManager.Core/GameManager.Core.csproj",
+  "expectedPackageFiles": [
+    "/root/.nuget/packages/yamldotnet/18.1.2/yamldotnet.18.1.2.nupkg.sha512"
+  ],
+  "logs": []
+}

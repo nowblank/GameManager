@@ -1,0 +1,13 @@
+/home/claude/gamemanager/src/GameManager.Core/bin/Debug/net10.0/GameManager.Core.deps.json
+/home/claude/gamemanager/src/GameManager.Core/bin/Debug/net10.0/GameManager.Core.dll
+/home/claude/gamemanager/src/GameManager.Core/bin/Debug/net10.0/GameManager.Core.pdb
+/home/claude/gamemanager/src/GameManager.Core/obj/Debug/net10.0/GameManager.Core.csproj.AssemblyReference.cache
+/home/claude/gamemanager/src/GameManager.Core/obj/Debug/net10.0/GameManager.Core.GeneratedMSBuildEditorConfig.editorconfig
+/home/claude/gamemanager/src/GameManager.Core/obj/Debug/net10.0/GameManager.Core.AssemblyInfoInputs.cache
+/home/claude/gamemanager/src/GameManager.Core/obj/Debug/net10.0/GameManager.Core.AssemblyInfo.cs
+/home/claude/gamemanager/src/GameManager.Core/obj/Debug/net10.0/GameManager.Core.csproj.CoreCompileInputs.cache
+/home/claude/gamemanager/src/GameManager.Core/obj/Debug/net10.0/GameManager.Core.sourcelink.json
+/home/claude/gamemanager/src/GameManager.Core/obj/Debug/net10.0/GameManager.Core.dll
+/home/claude/gamemanager/src/GameManager.Core/obj/Debug/net10.0/refint/GameManager.Core.dll
+/home/claude/gamemanager/src/GameManager.Core/obj/Debug/net10.0/GameManager.Core.pdb
+/home/claude/gamemanager/src/GameManager.Core/obj/Debug/net10.0/ref/GameManager.Core.dll
