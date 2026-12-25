@@ -72,7 +72,7 @@ mod tests {
         let f = this_pc();
         assert_eq!(f.at.len(), 8, "{f:?}");
         assert!(f.all().all(|p| p.is_absolute()) && !f.windows_user.is_empty(), "{f:?}");
-        assert!(f.protected.iter().any(|p| p.ends_with("System32")) && f.protected.len() > 10, "{f:?}");
+        assert!(f.protected.iter().any(|p| p.to_string_lossy().to_lowercase().ends_with("system32")) && f.protected.len() > 10, "{f:?}");
         assert!(fixed_drives().iter().any(|d| f.get(Anchor::Home).unwrap().starts_with(d)));
     }
 

@@ -1,0 +1,7 @@
+# The same Rust everywhere, so everyone gets the same program from the same code.
+# Before going to 1.101 or newer: from there on, the Windows program built on Linux needs
+# mingw's binutils 2.44 or newer. With an older one it crashes as soon as it starts.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["clippy"]
