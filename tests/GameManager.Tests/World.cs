@@ -95,7 +95,7 @@ public sealed class FaultyOps : FileOps
     public int? FailDeleteAt, FailMoveAt, FailCopyAt;
     public long? Free;
     public Exception Error = new IOException("made-up failure");
-    public Action? OnFirstDelete;
+    public Action? OnFirstDelete, OnCopy;
     private int _deletes, _moves, _copies;
 
     public override void Delete(string path)
@@ -112,6 +112,7 @@ public sealed class FaultyOps : FileOps
     public override string CopyChecked(string from, string to)
     {
         if (++_copies == FailCopyAt) throw Error;
+        OnCopy?.Invoke();
         return base.CopyChecked(from, to);
     }
     public override long FreeSpace(string folder) => Free ?? base.FreeSpace(folder);

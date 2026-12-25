@@ -147,7 +147,8 @@ public sealed class GameChanger(BackupStore backups, IRegistry registry, FileOps
                     if (ops.CopyChecked(f.Source, temp) != f.Sha256) throw new IOException("A file changed while it was being copied.");
                     File.SetLastWriteTimeUtc(temp, f.ModifiedUtc);
                     var old = backup.Files.FirstOrDefault(b => b.Path == f.Path);
-                    if (old != null && File.Exists(full) && Stamp(full) != seen[f.Path])
+                    // A file that is new or different since the backup isn't in the backup, so it must not be replaced.
+                    if (File.Exists(full) && (old == null || Stamp(full) != seen[f.Path]))
                         throw new IOException($"\"{Path.GetFileName(full)}\" changed while the app was working. Close the game and its launcher, then try again.");
                     ops.MoveInto(temp, full);
                     if (old != null) replaced.Add(old); else added.Add(full);

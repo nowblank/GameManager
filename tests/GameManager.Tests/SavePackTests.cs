@@ -89,6 +89,32 @@ public sealed class SavePackTests : IDisposable
         Assert.Equal("1", _other.Registry.Get(Key, "extra"));
     }
 
+    [Fact]
+    public void A_save_the_game_writes_during_the_import_is_not_replaced()
+    {
+        using var p = Open(_other, Exported());
+        var mine = _other.P(Anchor.Documents, "Farm Saves/two.dat");
+        _other.Ops.OnCopy = () => { if (!File.Exists(mine)) _other.File(Anchor.Documents, "Farm Saves/two.dat", "just now"); };
+        Assert.True(Assert.Throws<GameChangeException>(() => Import(_other, p)).NothingChanged);
+        Assert.Equal("just now", File.ReadAllText(mine));
+        Assert.Equal(["two.dat"], _other.Snapshot().Keys.Select(Path.GetFileName));
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("null")]
+    [InlineData("[]")]
+    [InlineData("{\"Version\":1,\"Game\":\"Space Farm\",\"Files\":[null],\"Registry\":[]}")]
+    [InlineData("{\"Version\":1,\"Game\":\"Space Farm\",\"Files\":[{\"Path\":{\"Anchor\":\"Roaming\"},\"Size\":1}],\"Registry\":[]}")]
+    [InlineData("{\"Version\":1,\"Game\":\"Space Farm\",\"Files\":[],\"Registry\":[{\"Path\":\"HKEY_CURRENT_USER/Software/Maker/Farm\",\"Key\":{\"Values\":null}}]}")]
+    public void A_nonsense_description_is_refused_in_plain_words(string json)
+    {
+        var zip = Path.Combine(_w.AppDir, "x.zip");
+        using (var z = ZipFile.Open(zip, ZipArchiveMode.Create))
+        using (var s = z.CreateEntry("game-manager-saves.json").Open()) s.Write(Encoding.UTF8.GetBytes(json));
+        Assert.Throws<GameChangeException>(() => Open(_other, zip));
+    }
+
     private string Crafted(params (DataPath Path, string Text)[] files) => Crafted("Space Farm", [], files);
 
     private string Crafted(string game, List<BackedUpKey> keys, params (DataPath Path, string Text)[] files)

@@ -158,7 +158,7 @@ public sealed class SavePack(IRegistry registry, FileOps ops, string stagingFold
         var moved = false;
         long total = 0;
         Directory.CreateDirectory(staging);
-        if (info.Files.Any(f => f?.Path == null || f.Size < 0) || info.Files.Sum(f => (decimal)f.Size) > MaxTotal) throw new InvalidDataException("Its sizes don't add up.");
+        if (info.Files.Any(f => f?.Path?.Relative == null || f.Sha256 == null || f.Size < 0) || info.Files.Sum(f => (decimal)f.Size) > MaxTotal) throw new InvalidDataException("Its sizes don't add up.");
         if (ops.FreeSpace(staging) < info.Files.Sum(f => f.Size) + 100L * 1024 * 1024) throw new GameChangeException("There isn't enough free space to unpack these saves.", true);
 
         foreach (var f in info.Files)

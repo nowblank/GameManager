@@ -241,6 +241,7 @@ public sealed partial class GameViewModel(MainViewModel main, InstalledGame game
         ImportPreview preview;
         try { preview = await Task.Run(() => main.Host.Packs.Open(file, Game, data, main.Scanner!)); }
         catch (GameChangeException e) { Show(e.Message, true); return; }
+        catch (Exception e) { Show($"This file can't be used, and nothing was changed. ({e.Message})", true); return; }
         finally { main.Busy = null; }
         using (preview)
         {
