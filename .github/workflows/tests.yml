@@ -23,3 +23,22 @@ jobs:
         run: dotnet run --project tests/GameManager.UiTests
       - name: The finished program builds
         run: dotnet publish src/GameManager.App -c Release -r win-x64 -o out
+      - name: The finished program opens and gets the location list
+        shell: pwsh
+        run: |
+          $p = Start-Process out\GameManager.exe -PassThru
+          $list = "$env:LOCALAPPDATA\GameManager\Locations\locations-info.json"
+          for ($i = 0; $i -lt 60 -and -not (Test-Path $list); $i++) { Start-Sleep 1 }
+          Start-Sleep 3
+          $p.Refresh()
+          if ($p.HasExited) { throw "It closed by itself with code $($p.ExitCode)" }
+          if ($p.MainWindowTitle -ne "Game Manager") { throw "No window, only '$($p.MainWindowTitle)'" }
+          if (-not (Test-Path $list)) { throw "It didn't get the location list" }
+          # A window that draws has many shades; a black one has a single color.
+          Add-Type -AssemblyName System.Drawing
+          $shot = New-Object System.Drawing.Bitmap 1000, 700
+          [System.Drawing.Graphics]::FromImage($shot).CopyFromScreen(0, 0, 0, 0, $shot.Size)
+          $colors = @{}
+          for ($x = 0; $x -lt 1000; $x += 5) { for ($y = 0; $y -lt 700; $y += 5) { $colors[$shot.GetPixel($x, $y).Name]++ } }
+          $colors.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 6 | Format-Table Name, Value
+          Stop-Process -Id $p.Id
