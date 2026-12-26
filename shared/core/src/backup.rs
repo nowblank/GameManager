@@ -4,6 +4,7 @@ use crate::file_ops::Marks;
 use crate::folders::{Anchor, DataPath};
 use crate::names;
 use crate::registry::RegKey;
+use crate::scan::Kind;
 use chrono::{DateTime, FixedOffset, Local, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -14,9 +15,25 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Reason {
     ResetSettings,
+    ClearCache,
+    ClearSaves,
+    ClearUnsorted,
     ClearEverything,
     BeforeImport,
     BeforeRestore,
+}
+
+impl Reason {
+    /// Whether the button behind this may take such data. A button never takes more than its name says.
+    pub fn takes(self, kind: Kind) -> bool {
+        match self {
+            Reason::ResetSettings => kind == Kind::Settings,
+            Reason::ClearCache => kind == Kind::Cache,
+            Reason::ClearSaves => matches!(kind, Kind::Save | Kind::LooksLikeSave),
+            Reason::ClearUnsorted => matches!(kind, Kind::Unknown | Kind::Mixed),
+            _ => true,
+        }
+    }
 }
 
 /// How far the work behind a backup got, so an interruption can be noticed and undone.

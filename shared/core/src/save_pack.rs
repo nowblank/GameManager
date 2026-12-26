@@ -1,7 +1,7 @@
 //! Packs a game's saves into one .zip file, and reads such a file back with care.
 
 use crate::backup::{SavedFile, SavedKey};
-use crate::catalog::GameData;
+use crate::catalog::{GameData, Location};
 use crate::changer::{FileToWrite, Trouble};
 use crate::file_ops::{self, FileOps, Marks};
 use crate::folders::{Anchor, DataPath, Roots};
@@ -171,7 +171,9 @@ impl SavePack<'_> {
             return Err("it holds far too many files".into());
         }
         let info = read_info(&mut zip)?;
-        if info.game != data.name {
+        // A game that isn't in the list goes by the name the user gave it, and that can change. Its saves still only go
+        // to places that the user added.
+        if info.game != data.name && data.has_locations() {
             return Err(Trouble::unchanged(format!(
                 "This file holds saves for \"{}\", not for \"{}\". Open that game's page to import it.",
                 info.game, data.name
@@ -196,7 +198,9 @@ impl SavePack<'_> {
 
         let guard = scanner.guard(game);
         let roots = &guard.roots;
-        let templates: Vec<_> = scanner.templates(game, data, roots).into_iter().filter_map(|(l, t)| Some((l, t.ok()?))).collect();
+        let added = scanner.added_templates(game, &guard);
+        let listed: Vec<_> = scanner.templates(game, data, roots).into_iter().filter_map(|(l, t)| Some((l, t.ok()?))).collect();
+        let templates: Vec<(&Location, &Template)> = listed.iter().map(|(l, t)| (*l, t)).chain(added.iter().map(|(l, t)| (l, t))).collect();
         let mut out = Preview { files: vec![], registry: vec![], left_out: vec![], replaces: HashSet::new(), moved_account: false, staging, info };
         let mut targets = HashSet::new();
         for f in &out.info.files {
@@ -210,9 +214,9 @@ impl SavePack<'_> {
                 continue;
             }
             // Settings inside the install folder came with the game, so nobody's file may replace them.
-            let settings_only = |l: &crate::catalog::Location| l.settings && !l.save;
+            let settings_only = |l: &Location| l.settings && !l.save;
             let cover: Vec<&Template> =
-                templates.iter().filter(|(l, t)| t.covers(&f.path, roots) && !(settings_only(l) && f.path.anchor == Anchor::Install)).map(|(_, t)| t).collect();
+                templates.iter().filter(|(l, t)| t.covers(&f.path, roots) && !(settings_only(l) && f.path.anchor == Anchor::Install)).map(|(_, t)| *t).collect();
             if cover.is_empty() {
                 skip("this game doesn't keep saves there");
                 continue;

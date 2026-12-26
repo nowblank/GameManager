@@ -46,6 +46,8 @@ pub struct Template {
     pub anchor: Anchor,
     steps: Vec<Step>,
     ignore_case: bool,
+    /// The names as they were written, to show to the user.
+    names: Vec<String>,
 }
 
 const MAX_DEPTH: usize = 24;
@@ -87,6 +89,12 @@ const MAC: &[(&str, Anchor)] = &[
 
 const ANYWHERE: &[(&str, Anchor)] = &[("<base>", Anchor::Install), ("<root>/<game>", Anchor::Install), ("<root>/userdata", Anchor::Steam)];
 
+/// The way the list would write this place, to look it up there.
+pub fn list_text(anchor: Anchor, relative: &str) -> Option<String> {
+    let (prefix, _) = WINDOWS.iter().chain(LINUX).chain(MAC).find(|(_, a)| *a == anchor)?;
+    Some(format!("{prefix}/{relative}"))
+}
+
 fn strip_prefix_no_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
     let head = text.get(..prefix.len())?;
     head.eq_ignore_ascii_case(prefix).then(|| &text[prefix.len()..])
@@ -127,12 +135,14 @@ impl Template {
             let rest = if anchor == Anchor::Steam { format!("userdata/{rest}") } else { rest.to_owned() };
             let ignore_case = cx.roots.ignores_case(anchor);
             let mut steps = vec![];
+            let mut names = vec![];
             for name in rest.split('/').filter(|n| !n.is_empty()) {
                 let step = make_step(name, anchor, ignore_case, cx).ok_or("it's written in a way this app doesn't use")?;
                 if matches!(step, Step::AnyDepth) && matches!(steps.last(), Some(Step::AnyDepth)) {
                     continue;
                 }
                 steps.push(step);
+                names.push(if name.eq_ignore_ascii_case(USER_ID) { "(account number)".to_owned() } else { name.to_owned() });
             }
             if steps.is_empty() {
                 return Err(WHOLE);
@@ -140,9 +150,21 @@ impl Template {
             if too_broad(anchor, &steps, cx) {
                 return Err("it's too broad and could match other things");
             }
-            return Ok(Template { anchor, steps, ignore_case });
+            return Ok(Template { anchor, steps, ignore_case, names });
         }
         Err("it's outside the folders this app works in")
+    }
+
+    /// Exactly this place and what is inside it. For places the user picked, where "*" is only a character in a name.
+    pub fn exact(path: &DataPath, roots: &Roots) -> Template {
+        let names: Vec<String> = path.steps().into_iter().map(str::to_owned).collect();
+        Template { anchor: path.anchor, steps: names.iter().cloned().map(Step::Literal).collect(), ignore_case: roots.ignores_case(path.anchor), names }
+    }
+
+    /// The place as a full path, with the wildcards still in it.
+    pub fn shown(&self, root: &Path) -> PathBuf {
+        let end = self.names.iter().rposition(|n| n != "**").map_or(0, |i| i + 1);
+        root.join(self.names[..end].iter().collect::<PathBuf>())
     }
 
     /// Everything on disk that this location points at. Links are never followed.

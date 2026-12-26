@@ -29,6 +29,8 @@ pub enum Anchor {
     UserData,
     /// `~/Library` on a Mac.
     UserLibrary,
+    /// Anywhere else on a drive. Only for places the user added to a game by hand, and only inside those.
+    Added,
 }
 
 impl Anchor {
@@ -192,6 +194,12 @@ impl Roots {
         }
     }
 
+    /// Every starting folder that this computer has for the game.
+    pub fn known(&self) -> impl Iterator<Item = (Anchor, &PathBuf)> {
+        let game = [(Anchor::Install, &self.install), (Anchor::Steam, &self.steam)];
+        self.folders.at.iter().map(|(a, p)| (*a, p)).chain(game.into_iter().filter_map(|(a, p)| Some((a, p.as_ref()?))))
+    }
+
     /// True when the game sees this place the way Windows does, where "Save" and "save" are the same.
     pub fn ignores_case(&self, anchor: Anchor) -> bool {
         names::HOST_FOLDS || anchor.is_windows() || (anchor == Anchor::Install && self.folders.systems().contains(&System::Windows))
@@ -208,6 +216,9 @@ impl Roots {
 
     /// The real place, or `None` when the starting folder isn't on this computer or the path isn't a plain one.
     pub fn resolve(&self, path: &DataPath) -> Option<PathBuf> {
+        if path.anchor == Anchor::Added {
+            return if self.is_plain(path) { names::from_drive_steps(&path.steps()) } else { None };
+        }
         let root = self.get(path.anchor)?;
         if !self.is_plain(path) {
             return None;
@@ -224,7 +235,10 @@ impl Roots {
 
     /// Writes a real place as starting folder + the rest.
     pub fn data_path(&self, anchor: Anchor, full: &Path) -> Option<DataPath> {
-        let steps = names::steps_below(self.get(anchor)?, full, names::HOST_FOLDS)?;
+        let steps = match anchor {
+            Anchor::Added => names::drive_steps(full)?,
+            _ => names::steps_below(self.get(anchor)?, full, names::HOST_FOLDS)?,
+        };
         (!steps.is_empty()).then(|| DataPath::new(anchor, steps.join("/")))
     }
 }

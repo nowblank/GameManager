@@ -127,6 +127,7 @@ fn a_proton_game_can_be_reset_and_restored() {
         data_dir: w.app.clone(),
         installed: vec![game.clone()],
         installed_names: Default::default(),
+        added: Default::default(),
     };
     let before = w.snapshot();
     let scan = scanner.scan(&game, &d, &w.registry);

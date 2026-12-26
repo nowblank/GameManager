@@ -8,7 +8,7 @@ use crate::guard::Guard;
 use crate::names;
 use crate::registry::{self, Registry};
 use crate::running::RunningPrograms;
-use crate::scan::{Group, Kind, Scan};
+use crate::scan::{Group, Scan};
 use crate::stores::Game;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -118,11 +118,11 @@ struct Progress {
 }
 
 impl Changer<'_> {
-    // ---- Reset settings and Clear everything ----
+    // ---- The buttons that clear something ----
 
     pub fn clear(&self, game: &Game, scan: &Scan, chosen: &[Group], guard: &Guard, reason: Reason) -> Outcome<Backup> {
-        if reason == Reason::ResetSettings && chosen.iter().any(|g| g.kind != Kind::Settings) {
-            return Err(Trouble::unchanged("Reset settings only ever takes settings. Nothing was changed."));
+        if chosen.iter().any(|g| !reason.takes(g.kind)) {
+            return Err(Trouble::unchanged("This button only ever takes its own kind of data. Nothing was changed."));
         }
         self.stop_if_running(game)?;
 
@@ -144,7 +144,7 @@ impl Changer<'_> {
 
         let work: Vec<_> = files.iter().map(|f| (f.path.clone(), f.full.clone())).collect();
         let keys: Vec<String> = keys.into_iter().cloned().collect();
-        let includes_saves = chosen.iter().any(|g| g.kind != Kind::Settings);
+        let includes_saves = chosen.iter().any(|g| g.kind.may_be_save());
         let (mut backup, stamps) = self.make_backup(game, &scan.data_name, &work, &keys, reason, includes_saves)?;
         if backup.is_empty() {
             let _ = self.backups.delete(&backup.id);
@@ -330,12 +330,14 @@ impl Changer<'_> {
     }
 
     fn check_space(&self, roots: &Roots, targets: &[(PathBuf, &FileToWrite)]) -> Outcome<()> {
-        let mut need: HashMap<Anchor, u64> = HashMap::new();
-        for (_, f) in targets {
-            *need.entry(f.path.anchor).or_default() += fs::metadata(&f.source).map_or(0, |m| m.len());
+        let mut need: HashMap<&Path, u64> = HashMap::new();
+        for (full, f) in targets {
+            // An added place can be on any drive. Its closest folder that exists says which one.
+            let Some(on) = roots.get(f.path.anchor).or_else(|| full.ancestors().skip(1).find(|p| p.is_dir())) else { continue };
+            *need.entry(on).or_default() += fs::metadata(&f.source).map_or(0, |m| m.len());
         }
-        for (anchor, bytes) in need {
-            if roots.get(anchor).is_some_and(|r| self.ops.free_space(r) < bytes + SPARE_SPACE) {
+        for (on, bytes) in need {
+            if self.ops.free_space(on) < bytes + SPARE_SPACE {
                 return Err(Trouble::unchanged(format!("There isn't enough free space. {} is needed. Nothing was changed.", names::size_text(bytes))));
             }
         }
@@ -488,14 +490,16 @@ impl Changer<'_> {
 
 fn remove_empty_folders(groups: &[Group], removed: &[PathBuf], guard: &Guard) {
     // Folders inside the game's own install stay, even empty: the game may count on them being there.
-    let tops: Vec<(&PathBuf, Anchor)> = groups.iter().filter(|g| !g.anchor.is_game_folder()).filter_map(|g| Some((g.folder.as_ref()?, g.anchor))).collect();
+    let tops: Vec<(&PathBuf, &Group)> = groups.iter().filter(|g| !g.anchor.is_game_folder()).filter_map(|g| Some((g.folder.as_ref()?, g))).collect();
     for file in removed {
         let mine = tops.iter().filter(|(t, _)| names::is_inside(file, t, names::HOST_FOLDS)).min_by_key(|(t, _)| t.components().count());
-        let Some((top, anchor)) = mine else { continue };
+        let Some((top, group)) = mine else { continue };
         let mut at = file.parent();
         while let Some(dir) = at {
             // This refuses a folder that still holds anything.
-            if !names::is_same_or_inside(dir, top, names::HOST_FOLDS) || guard.check(*anchor, dir).is_some() || fs::remove_dir(dir).is_err() && dir.exists() {
+            // The folder that the user picked stays, so that it's still there for the game and on the game's page.
+            let picked = guard.added.iter().any(|p| names::is_same_or_inside(p, dir, names::HOST_FOLDS));
+            if picked || !names::is_same_or_inside(dir, top, names::HOST_FOLDS) || guard.check(group.anchor, dir).is_some() || fs::remove_dir(dir).is_err() && dir.exists() {
                 break;
             }
             at = dir.parent();

@@ -1,6 +1,7 @@
 //! How things are called on screen.
 
 use chrono::{DateTime, Local, TimeZone};
+use gm_core::added::Label;
 use gm_core::backup::{Backup, Reason};
 use gm_core::names::size_text;
 use gm_core::scan::{Group, Kind};
@@ -42,6 +43,11 @@ pub fn amount<'a>(groups: impl IntoIterator<Item = &'a Group>) -> String {
     total(count, values, size)
 }
 
+/// The same at the start of a sentence.
+pub fn sentence_amount<'a>(groups: impl IntoIterator<Item = &'a Group>) -> String {
+    format!("Found {}", amount(groups))
+}
+
 pub fn backup_amount(b: &Backup) -> String {
     total(b.files.len(), b.registry.iter().map(|k| k.key.count()).sum(), b.size())
 }
@@ -49,6 +55,7 @@ pub fn backup_amount(b: &Backup) -> String {
 pub fn kind(kind: Kind) -> &'static str {
     match kind {
         Kind::Settings => "Settings",
+        Kind::Cache => "Cache and logs",
         Kind::Save => "Saves",
         Kind::Mixed => "Settings and saves together",
         Kind::Unknown => "Not labelled",
@@ -63,6 +70,9 @@ pub fn date<Z: TimeZone>(d: &DateTime<Z>) -> String {
 pub fn reason(b: &Backup) -> &'static str {
     match b.reason {
         Reason::ResetSettings => "Before Reset settings",
+        Reason::ClearCache => "Before Clear cache and logs",
+        Reason::ClearSaves => "Before Clear saves",
+        Reason::ClearUnsorted => "Before Clear unsorted data",
         Reason::ClearEverything => "Before Clear everything",
         Reason::BeforeImport => "Before importing saves",
         Reason::BeforeRestore => "Before restoring a backup",
@@ -77,6 +87,29 @@ pub fn backup_line(b: &Backup) -> String {
 /// A registry key the way Windows writes it.
 pub fn key(path: &str) -> String {
     path.replace('/', "\\")
+}
+
+pub fn label(label: Label) -> &'static str {
+    match label {
+        Label::Settings => "Settings",
+        Label::Saves => "Saves",
+        Label::Cache => "Cache and logs",
+        Label::Unsure => "I'm not sure, or it's a mix",
+    }
+}
+
+pub fn label_short(label: Label) -> &'static str {
+    if label == Label::Unsure { "not sure" } else { kind(label.kind()) }
+}
+
+/// Which buttons will take a place with this label.
+pub fn label_means(label: Label) -> &'static str {
+    match label {
+        Label::Settings => "Reset settings clears it, and holds back anything named like a save.",
+        Label::Saves => "Only Clear saves and Clear everything take it, after a warning.",
+        Label::Cache => "Clear cache and logs takes it.",
+        Label::Unsure => "Only Clear unsorted data and Clear everything take it, after a warning.",
+    }
 }
 
 /// The place as people know it from their file manager.

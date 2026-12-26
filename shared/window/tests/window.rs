@@ -146,11 +146,17 @@ impl Screen {
     /// Presses the topmost button with this text, the way a mouse does.
     fn press(&mut self, text: &str) {
         let at = |s: &Screen| s.0.query_all_by_role_and_label(Role::Button, text).rfind(|n| !n.accesskit_node().is_disabled()).map(|n| n.rect().center());
+        // What lies outside the window isn't drawn, so scroll down until it shows.
+        for by in [700.0; 6].into_iter().chain([-500.0; 8]) {
+            if at(self).is_none() && self.app().dialog.is_none() {
+                self.scroll(by);
+            }
+        }
         let found = at(self).unwrap_or_else(|| panic!("no button \"{text}\" to press"));
         if found.y > 750.0 {
-            self.0.hover_at(egui::pos2(700.0, 400.0));
-            self.0.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, 700.0 - found.y - 60.0), phase: egui::TouchPhase::Move, modifiers: Default::default(), source: egui::MouseWheelSource::Wheel });
-            self.0.run_steps(40);
+            self.scroll(700.0 - found.y - 60.0);
+        } else if found.y < 20.0 {
+            self.scroll(200.0 - found.y);
         }
         let p = at(self).unwrap();
         assert!(p.y < 760.0, "\"{text}\" is off the screen");
@@ -160,6 +166,12 @@ impl Screen {
         self.0.run_steps(1);
         self.0.drop_at(p);
         self.settle();
+    }
+
+    fn scroll(&mut self, by: f32) {
+        self.0.hover_at(egui::pos2(700.0, 400.0));
+        self.0.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, by), phase: egui::TouchPhase::Move, modifiers: Default::default(), source: egui::MouseWheelSource::Wheel });
+        self.0.run_steps(40);
     }
 
     fn can_press(&self, text: &str) -> bool {
@@ -372,7 +384,7 @@ fn the_practice_game_works_with_no_games_and_no_internet() {
     }
     s.press("Reset settings");
     s.press("Reset settings");
-    assert!(s.result().0.contains("Try Restore below"));
+    assert!(s.result().0.contains("Try Restore to bring"));
     let folder = t.w.path(Anchor::Local, "Game Manager Practice Game");
     assert_eq!(fs::read_dir(folder.join("Saves")).unwrap().count(), 2);
     assert!(!folder.join("settings.ini").exists());
@@ -425,6 +437,141 @@ fn adding_a_shared_folder_as_a_game_is_refused() {
     s.press("Add game");
     assert_eq!(s.app().current().unwrap().game.name, "Old Pinball");
     assert_eq!(s.app().entries.len(), 5);
+}
+
+/// A game that isn't in any store or list: add it, name it, add its folders, clear them and bring them back.
+#[test]
+fn a_custom_game_with_custom_folders() {
+    let t = Test::full();
+    let pick = |p: &Path| *t.shell.pick.lock().unwrap() = Some(p.to_path_buf());
+    let game = t.w.dir("D/Loose/pinball_v2");
+    let data = t.w.dir("D/Loose/pinball data");
+    for (f, text) in [("table.ini", "lights=on"), ("saves/best.sav", "9000"), ("Cache/a.bin", "x")] {
+        fs::create_dir_all(data.join(f).parent().unwrap()).unwrap();
+        fs::write(data.join(f), text).unwrap();
+    }
+    let before = t.snapshot();
+    let mut s = t.open(Theme::Light);
+    pick(&game);
+    s.press("Add game");
+    s.picture("add-game");
+    s.press("It isn't in this list");
+    assert!(s.shows("add its folders yourself") && !s.can_press("Reset settings"));
+    s.press("Rename");
+    let Some(Dialog::Name(f)) = &mut s.0.state_mut().dialog else { panic!("no name is asked") };
+    f.name = "Old Pinball".into();
+    s.press("Save");
+    assert_eq!(s.app().current().unwrap().game.name, "Old Pinball");
+    s.picture("custom-empty");
+
+    // A wrong pick is explained, and changes nothing.
+    for bad in [t.w.root.join("Users"), t.w.folders.get(Anchor::Documents).unwrap().to_path_buf(), t.w.path(Anchor::Install, "config")] {
+        pick(&bad);
+        s.press("Add folder");
+        assert!(s.app().dialog.is_none() && s.result().1 && s.result().0.contains("can't be added"), "{bad:?}");
+    }
+    s.picture("custom-refused");
+
+    pick(&data);
+    s.press("Add folder");
+    assert!(s.shows("3 files"));
+    s.0.get_by_label("Settings").click();
+    s.settle();
+    s.picture("custom-folder");
+    s.press("Add");
+    assert!(s.shows("You said: Settings"));
+    s.picture("custom-page");
+    s.scroll(-500.0);
+    s.picture("custom-places");
+    s.scroll(500.0);
+    s.press("Reset settings");
+    assert_eq!((s.review().lines.len(), s.review().kept.len()), (1, 2));
+    s.picture("custom-review");
+    s.press("Reset settings");
+    assert!(!data.join("table.ini").exists() && data.join("saves/best.sav").exists() && data.join("Cache/a.bin").exists());
+    s.press("Clear cache and logs");
+    s.press("Clear cache and logs");
+    assert!(!data.join("Cache").exists() && data.join("saves/best.sav").exists());
+    s.press("Clear saves");
+    s.picture("custom-saves");
+    assert!(!s.can_press("Clear saves"));
+    s.tick("I understand that my saves for this game will be cleared");
+    s.press("Clear saves");
+    assert!(fs::read_dir(&data).unwrap().next().is_none(), "only the empty folder is left");
+    assert_eq!(s.app().current().unwrap().backups.len(), 3);
+
+    // Everything is still known after a restart, and comes back even when the folder is off the page.
+    drop(s);
+    let mut s = t.open(Theme::Dark);
+    s.press("Old Pinball");
+    assert!(s.shows("You said: Settings"));
+    s.picture("custom-page-dark");
+    s.press("Remove");
+    assert!(s.result().0.contains("off this page") && !s.shows("You said"));
+    for id in s.app().current().unwrap().backups.iter().map(|b| b.id.clone()).collect::<Vec<_>>() {
+        s.0.state_mut().press(Press::Restore(id));
+        s.settle();
+        s.press("Restore");
+        assert!(!s.result().1, "{}", s.result().0);
+    }
+    assert_eq!(t.snapshot(), before);
+    s.press("Remove from list");
+    s.press("Remove from list");
+    assert_eq!(t.snapshot(), before);
+    assert!(Settings::load(&t.w.app).added.is_empty());
+
+    // Its backups keep it in the list, and adding the folder again brings back the same page.
+    assert_eq!(s.app().entries.iter().filter(|e| e.game.name == "Old Pinball").map(|e| e.installed).collect::<Vec<_>>(), [false]);
+    pick(&game);
+    s.press("Add game");
+    assert_eq!(s.app().entries.iter().filter(|e| e.game.name == "Old Pinball").map(|e| (e.installed, e.backups.len())).collect::<Vec<_>>(), [(true, 3)]);
+
+    // A damaged settings file falls back to the one before.
+    drop(s);
+    fs::write(t.w.app.join("settings.json"), "{").unwrap();
+    assert!(!Settings::load(&t.w.app).places.is_empty());
+}
+
+#[test]
+fn a_listed_game_shows_every_place_and_takes_a_folder_of_your_own() {
+    let t = Test::full();
+    let mut s = t.open(Theme::Light);
+    s.press("Space Farm");
+    let shown = |s: &Screen, p: PathBuf| s.shows(&p.display().to_string());
+    assert!(shown(&s, t.w.path(Anchor::Roaming, "Space Farm")) && shown(&s, t.w.path(Anchor::Install, "config/default.ini")));
+    assert!(s.shows("From PCGamingWiki") && !s.shows("Added by you"));
+    // Something without a label has a button of its own.
+    s.press("Clear unsorted data");
+    assert_eq!(s.review().lines.len(), 1);
+    s.press("Cancel");
+    // The user knows what it is, so it moves to the right button.
+    *t.shell.pick.lock().unwrap() = Some(t.w.path(Anchor::Roaming, "Space Farm/data.bin"));
+    s.press("Add file");
+    s.0.get_by_label("Cache and logs").click();
+    s.settle();
+    s.press("Add");
+    assert!(!s.can_press("Clear unsorted data") && s.can_press("Clear cache and logs"));
+    s.press("Change");
+    s.0.get_by_label("Saves").click();
+    s.settle();
+    s.press("Save");
+    assert!(!s.can_press("Clear cache and logs"));
+    assert_eq!(Settings::load(&t.w.app).places["Steam:100"].len(), 1);
+    s.press("Open folder");
+    assert!(!t.shell.opened.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_system_folder_is_refused_as_a_game() {
+    let t = Test::full();
+    let mut s = t.open(Theme::Light);
+    for bad in [t.w.dir("Windows/System32"), t.w.dir("Users/Other/Games/Farm"), t.w.root.join("D")] {
+        *t.shell.pick.lock().unwrap() = Some(bad.clone());
+        s.press("Add game");
+        assert!(s.app().problem.is_some(), "{bad:?}");
+        s.press("Close");
+    }
+    assert!(Settings::load(&t.w.app).added.is_empty());
 }
 
 #[test]
