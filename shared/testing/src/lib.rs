@@ -1,5 +1,6 @@
 //! A made-up computer in a temporary folder. Nothing outside that folder is ever used.
 
+use gm_core::added::{AddedPlace, Label};
 use gm_core::backup::{Backup, BackupStore, Reason};
 use gm_core::catalog::{Catalog, GameData, Location, When};
 use gm_core::changer::{Changer, Trouble};
@@ -29,6 +30,8 @@ pub struct World {
     /// The list of running programs can't be read.
     pub blind: Arc<AtomicBool>,
     pub game: Game,
+    /// Places the user added to the game.
+    pub added: Vec<AddedPlace>,
     _temp: tempfile::TempDir,
 }
 
@@ -57,6 +60,7 @@ impl World {
             ops: FaultyOps::default(),
             programs: Arc::default(),
             blind: Arc::default(),
+            added: vec![],
             root,
             folders,
             app,
@@ -147,6 +151,14 @@ impl World {
         made(p)
     }
 
+    /// Adds a place to the game the way the window does, or says why it may not be.
+    pub fn add(&mut self, path: &Path, label: Label) -> Result<(), String> {
+        let guard = self.scanner(&[]).guard(&self.game);
+        let look = gm_core::added::look(path, &guard)?;
+        self.added.push(AddedPlace { path: look.path, label, removed: false });
+        Ok(())
+    }
+
     pub fn scanner(&self, games: &[&GameData]) -> Scanner {
         Scanner {
             catalog: Arc::new(Catalog::new(games.iter().map(|g| (*g).clone()).collect(), &BTreeMap::new())),
@@ -155,6 +167,7 @@ impl World {
             data_dir: self.app.clone(),
             installed: vec![self.game.clone()],
             installed_names: HashSet::new(),
+            added: BTreeMap::from([(self.game.key(), self.added.clone())]),
         }
     }
 

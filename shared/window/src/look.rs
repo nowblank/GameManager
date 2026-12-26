@@ -269,19 +269,19 @@ pub fn dialog(dark: bool) -> Frame {
 }
 
 /// A coloured line of text. True when its Close was pressed.
-pub fn note(ui: &mut Ui, text: &str, (fill, ink): (Color32, Color32), can_close: bool) -> bool {
+pub fn note(ui: &mut Ui, text: &str, colors: (Color32, Color32), can_close: bool) -> bool {
+    note_with(ui, text, colors, |ui| can_close && link(ui, "Close").clicked())
+}
+
+/// The same, with something else to press on its right.
+pub fn note_with<R>(ui: &mut Ui, text: &str, (fill, ink): (Color32, Color32), right: impl FnOnce(&mut Ui) -> R) -> R {
     Frame::new()
         .fill(fill)
         .corner_radius(8)
         .inner_margin(Margin::symmetric(14, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let words = |ui: &mut Ui| ui.add(egui::Label::new(RichText::new(text).color(ink)).wrap().selectable(true));
-            if !can_close {
-                words(ui);
-                return false;
-            }
-            beside(ui, |ui| words(ui), |ui| link(ui, "Close").clicked()).1
+            beside(ui, |ui| ui.add(egui::Label::new(RichText::new(text).color(ink)).wrap().selectable(true)), right).1
         })
         .inner
 }

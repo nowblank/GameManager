@@ -1,11 +1,16 @@
 //! Draws the window. Nothing in here changes a game: a press is only noted, and `App::press` does the rest.
 
-use crate::app::{App, Dialog, Entry, Press, Which};
+use crate::app::{App, Dialog, Entry, NameForm, PlaceForm, Press, Which};
 use crate::look::{self, Look, beside, button, button_wide, card, colors, head, link, link_flush, note, path, small, soft, strong, title};
 use crate::review::{Line, Review};
 use crate::words;
 use eframe::egui::{self, Align, CentralPanel, CollapsingHeader, Frame, Id, Key, Layout, Margin, Modal, Panel, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, vec2};
+use gm_core::added::Label;
+use gm_core::backup::{Backup, Reason};
 use gm_core::catalog::MatchKind;
+use gm_core::names;
+use gm_core::scan::{Group, Place, Scan};
+use std::path::PathBuf;
 use std::time::Duration;
 
 const LIST_ROW: f32 = 50.0;
@@ -186,21 +191,30 @@ impl App {
             if can_change {
                 add(link(ui, "Change game").clicked(), Press::ChangeMatch);
             }
+            if self.is_added_game(&e.game.key()) {
+                add(link(ui, "Rename").clicked(), Press::Rename);
+                add(link(ui, "Remove from list").clicked(), Press::RemoveGame);
+            }
         });
         ui.add_space(GAP);
 
         if let Some(r) = &e.result {
-            add(note(ui, &r.text, if r.problem { c.bad } else { c.good }, true), Press::CloseResult);
+            look::note_with(ui, &r.text, if r.problem { c.bad } else { c.good }, |ui| {
+                add(link(ui, "Close").clicked(), Press::CloseResult);
+                if let Some(id) = &r.undo {
+                    add(button(ui, "Restore", Look::Plain, true).clicked(), Press::Restore(id.clone()));
+                }
+            });
             ui.add_space(GAP);
         }
         if !e.has_places() && !(self.loading_list && !self.has_list()) {
             card(ui, |ui| {
                 ui.label(if !self.has_list() {
-                    "The app needs the location list before it can help with this game. Connect to the internet and press Update list."
+                    "The app needs the location list to know this game's folders. Connect to the internet and press Update list, or add a folder yourself below."
                 } else if e.data.is_none() {
-                    "The app couldn't tell which game this is. Pick it from the list to continue."
+                    "The app doesn't know this game's folders yet. Pick the game from the list, or add its folders yourself below."
                 } else {
-                    "PCGamingWiki's list has no folders for this game yet, so the app leaves it alone."
+                    "PCGamingWiki's list has no folders for this game yet. You can add them yourself below."
                 });
                 if can_change {
                     ui.add_space(8.0);
@@ -213,22 +227,25 @@ impl App {
             soft(ui, "Looking at this game's files");
         }
 
-        if e.scan.is_some() {
+        if let Some(scan) = &e.scan {
             for n in e.notices() {
                 note(ui, &n, c.note, false);
                 ui.add_space(4.0);
             }
-            card(ui, |ui| {
-                let text = |ui: &mut Ui| {
-                    head(ui, "Broken after an update?");
-                    soft(ui, settings_text(e));
-                    soft(ui, "Your saves stay.");
-                };
-                add(beside(ui, text, |ui| button(ui, "Reset settings", Look::Main, e.can_reset()).clicked()).1, Press::Reset);
-            });
+            if e.has_places() {
+                card(ui, |ui| draw_clear(ui, e, scan, &mut add));
+                ui.add_space(GAP);
+            }
+            if !e.backups.is_empty() {
+                card(ui, |ui| draw_backups(ui, e, &mut add));
+                ui.add_space(GAP);
+            }
+            card(ui, |ui| draw_places(ui, e, scan, &mut add));
             ui.add_space(GAP);
+        }
+        if e.scan.is_some() && e.has_places() {
             card(ui, |ui| {
-                head(ui, "Saves");
+                head(ui, "Save files");
                 soft(ui, saves_text(e));
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
@@ -240,44 +257,7 @@ impl App {
             });
             ui.add_space(GAP);
         }
-        if !e.backups.is_empty() {
-            card(ui, |ui| {
-                head(ui, "Backups");
-                for b in &e.backups {
-                    ui.add_space(6.0);
-                    look::rule(ui);
-                    ui.add_space(6.0);
-                    let text = |ui: &mut Ui| {
-                        ui.label(words::date(&b.created));
-                        small(ui, words::backup_line(b));
-                    };
-                    beside(ui, text, |ui| {
-                        add(button(ui, "Restore", Look::Plain, true).clicked(), Press::Restore(b.id.clone()));
-                        add(link(ui, "Open").clicked(), Press::OpenBackup(b.id.clone()));
-                        add(link(ui, "Delete").clicked(), Press::DeleteBackup(b.id.clone()));
-                    });
-                }
-            });
-            ui.add_space(GAP);
-        }
         let Some(scan) = &e.scan else { return };
-        card(ui, |ui| {
-            let text = |ui: &mut Ui| {
-                head(ui, "Clear everything");
-                soft(ui, "Settings and saves both go, as if the game was never played. A backup is made first.");
-            };
-            add(beside(ui, text, |ui| button(ui, "Clear everything", Look::DangerLine, e.can_clear()).clicked()).1, Press::Clear);
-        });
-        ui.add_space(GAP);
-        if !scan.groups.is_empty() {
-            CollapsingHeader::new("What the app found").show(ui, |ui| {
-                for g in &scan.groups {
-                    path(ui, words::place(g), false);
-                    small(ui, format!("{} · {}", words::kind(g.kind), words::amount([g])));
-                    ui.add_space(6.0);
-                }
-            });
-        }
         if !scan.skipped.is_empty() {
             CollapsingHeader::new("Places the app leaves alone").show(ui, |ui| {
                 for s in &scan.skipped {
@@ -313,6 +293,8 @@ impl App {
         match &mut self.dialog {
             Some(Dialog::Review(r)) => drop(modal("review").show(&ctx, |ui| draw_review(ui, r, window, presses))),
             Some(Dialog::Which(w)) => drop(modal("which").show(&ctx, |ui| draw_which(ui, w, window, presses))),
+            Some(Dialog::Place(f)) => drop(modal("place").show(&ctx, |ui| draw_place_form(ui, f, window, presses))),
+            Some(Dialog::Name(f)) => drop(modal("name").show(&ctx, |ui| draw_name_form(ui, f, window, presses))),
             Some(Dialog::Credits) => drop(modal("credits").show(&ctx, |ui| draw_credits(ui, window, presses))),
             None => {}
         }
@@ -445,6 +427,204 @@ fn draw_which(ui: &mut Ui, w: &mut Which, window: egui::Vec2, presses: &mut Vec<
         if button(ui, "Cancel", Look::Plain, true).clicked() {
             presses.push(Press::No);
         }
+        if button(ui, "It isn't in this list", Look::Plain, true).clicked() {
+            presses.push(Press::NotListed);
+        }
+    });
+}
+
+/// One row for each kind of data, with its own button.
+fn draw_clear(ui: &mut Ui, e: &Entry, scan: &Scan, add: &mut dyn FnMut(bool, Press)) {
+    head(ui, "Clear app data");
+    soft(ui, "Everything goes to a backup first, so you can undo it. You see the exact files before anything happens.");
+    let row = |ui: &mut Ui, name: &str, text: String, label: &str, look: Look, reason: Reason| {
+        ui.add_space(8.0);
+        look::rule(ui);
+        ui.add_space(8.0);
+        let words = |ui: &mut Ui| {
+            strong(ui, name);
+            soft(ui, text);
+        };
+        beside(ui, words, |ui| button(ui, label, look, e.can(reason)).clicked()).1
+    };
+    let found = |reason: Reason, about: &str| match scan.taken_by(reason).next() {
+        Some(_) => format!("{}. {about}", words::sentence_amount(scan.taken_by(reason))),
+        None => "Nothing found on this computer.".into(),
+    };
+    let everything = found(Reason::ClearEverything, "Settings, saves and the rest all go, as if the game was never played.");
+    add(row(ui, "Everything", everything, "Clear everything", Look::DangerLine, Reason::ClearEverything), Press::Clear(Reason::ClearEverything));
+    let settings = settings_text(e);
+    add(row(ui, "Settings only", settings, "Reset settings", Look::Main, Reason::ResetSettings), Press::Clear(Reason::ResetSettings));
+    let cache = found(Reason::ClearCache, "The game makes these again. Settings and saves stay.");
+    add(row(ui, "Cache and logs only", cache, "Clear cache and logs", Look::Plain, Reason::ClearCache), Press::Clear(Reason::ClearCache));
+    let saves = found(Reason::ClearSaves, "Your progress goes, and the settings stay.");
+    add(row(ui, "Saves only", saves, "Clear saves", Look::DangerLine, Reason::ClearSaves), Press::Clear(Reason::ClearSaves));
+    if e.can(Reason::ClearUnsorted) {
+        let rest = found(Reason::ClearUnsorted, "This is either settings and saves in one place, or nothing says what it is.");
+        add(row(ui, "Unsorted data only", rest, "Clear unsorted data", Look::DangerLine, Reason::ClearUnsorted), Press::Clear(Reason::ClearUnsorted));
+    }
+}
+
+/// The newest backups, right below the buttons that make them. Older ones wait behind a line of text.
+fn draw_backups(ui: &mut Ui, e: &Entry, add: &mut dyn FnMut(bool, Press)) {
+    const SHOWN: usize = 3;
+    head(ui, "Backups");
+    let mut row = |ui: &mut Ui, b: &Backup| {
+        ui.add_space(6.0);
+        look::rule(ui);
+        ui.add_space(6.0);
+        let text = |ui: &mut Ui| {
+            ui.label(words::date(&b.created));
+            small(ui, words::backup_line(b));
+        };
+        beside(ui, text, |ui| {
+            add(button(ui, "Restore", Look::Plain, true).clicked(), Press::Restore(b.id.clone()));
+            add(link(ui, "Open").clicked(), Press::OpenBackup(b.id.clone()));
+            add(link(ui, "Delete").clicked(), Press::DeleteBackup(b.id.clone()));
+        });
+    };
+    let (new, old) = e.backups.split_at(e.backups.len().min(SHOWN));
+    new.iter().for_each(|b| row(ui, b));
+    if !old.is_empty() {
+        ui.add_space(6.0);
+        CollapsingHeader::new(format!("{} older", words::number(old.len()))).id_salt("older backups").show(ui, |ui| old.iter().for_each(|b| row(ui, b)));
+    }
+}
+
+/// Every place where the game keeps things, first the user's own.
+fn draw_places(ui: &mut Ui, e: &Entry, scan: &Scan, add: &mut dyn FnMut(bool, Press)) {
+    head(ui, "Where this game keeps its data");
+    if scan.places.is_empty() {
+        soft(ui, "No folders are known yet. Add the ones where this game keeps its settings, saves or cache.");
+    }
+    let in_place = |p: &Place| -> Vec<&Group> { scan.groups.iter().filter(|g| g.location == p.location && g.added == p.added.is_some()).collect() };
+    let (mine, listed): (Vec<_>, Vec<_>) = scan.places.iter().partition(|p| p.added.is_some());
+    for (name, places) in [("Added by you", mine), ("From PCGamingWiki", listed)] {
+        if places.is_empty() {
+            continue;
+        }
+        ui.add_space(8.0);
+        // The practice game brings its own places.
+        strong(ui, if e.is_practice() { "Made up for practice" } else { name });
+        let mut done: Vec<&str> = vec![];
+        for p in places {
+            // The list can name one place twice, for two systems.
+            if done.contains(&p.location.as_str()) && !in_place(p).is_empty() {
+                continue;
+            }
+            done.push(&p.location);
+            draw_place(ui, p, &in_place(p), add);
+        }
+    }
+    if !e.is_practice() {
+        ui.add_space(10.0);
+        ui.horizontal_wrapped(|ui| {
+            add(button(ui, "Add folder", Look::Plain, true).clicked(), Press::AddFolder);
+            add(button(ui, "Add file", Look::Plain, true).clicked(), Press::AddFile);
+        });
+    }
+}
+
+fn draw_place(ui: &mut Ui, p: &Place, groups: &[&Group], add: &mut dyn FnMut(bool, Press)) {
+    let line = |ui: &mut Ui, shown: String, detail: String, open: Option<PathBuf>, add: &mut dyn FnMut(bool, Press)| {
+        ui.add_space(4.0);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        path(ui, shown, false);
+        small(ui, detail);
+        if open.is_none() && p.added.is_none() {
+            return;
+        }
+        ui.spacing_mut().interact_size.y = 22.0;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 14.0;
+            if let Some(o) = open {
+                add(link_flush(ui, "Open folder").clicked(), Press::OpenPlace(o));
+            }
+            if let Some(a) = &p.added {
+                add(link_flush(ui, "Change").on_hover_text("Say what this place holds").clicked(), Press::ChangeLabel(a.path.clone()));
+                add(link_flush(ui, "Remove").on_hover_text("Take it off this page. The files stay.").clicked(), Press::RemovePlace(a.path.clone()));
+            }
+        });
+    };
+    if let Some(a) = &p.added {
+        let found = if let Some(why) = &p.refused {
+            format!("left alone, because {why}")
+        } else if !p.exists {
+            "not there now".into()
+        } else if groups.is_empty() {
+            "nothing in it that isn't listed in another place here".into()
+        } else {
+            groups.iter().map(|g| format!("{} {}", words::kind(g.kind).to_lowercase(), words::amount([*g]))).collect::<Vec<_>>().join(", ")
+        };
+        let detail = format!("You said: {}. Found: {found}.", words::label_short(a.label));
+        return line(ui, p.shown.clone(), detail, p.exists.then(|| a.path.clone()), add);
+    }
+    if groups.is_empty() {
+        return line(ui, p.shown.clone(), format!("{} · nothing there now", words::kind(p.kind)), None, add);
+    }
+    for g in groups {
+        line(ui, words::place(g), format!("{} · {}", words::kind(g.kind), words::amount([*g])), g.folder.clone(), add);
+    }
+}
+
+fn draw_place_form(ui: &mut Ui, f: &mut PlaceForm, window: egui::Vec2, presses: &mut Vec<Press>) {
+    ui.set_width((window.x - 110.0).min(560.0));
+    ui.spacing_mut().item_spacing.y = 4.0;
+    let (l, what) = (&f.look, if f.look.is_dir { "folder" } else { "file" });
+    title(ui, &if f.is_new { format!("Add this {what}?") } else { format!("What does this {what} hold?") }, 20.0);
+    let height = (window.y - 330.0).clamp(90.0, 300.0);
+    ScrollArea::vertical().max_height(height).auto_shrink([false, true]).show(ui, |ui| {
+        path(ui, l.path.display().to_string(), false);
+        small(ui, format!("{}, {}", words::files(l.files), names::size_text(l.size)));
+        if l.is_dir {
+            for s in &l.sample {
+                path(ui, s, true);
+            }
+            if l.files > l.sample.len() {
+                small(ui, format!("and {} more", words::number(l.files - l.sample.len())));
+            }
+        }
+        let mut warnings = vec![];
+        if l.programs > 0 {
+            warnings.push("There are programs in here, so a game may be installed in it. Pick only the part with settings or saves if you can.".to_owned());
+        }
+        if l.personal > 0 {
+            warnings.push(format!("{} in here could be photos, documents or other files of your own. Clearing this place takes them too.", words::files(l.personal)));
+        }
+        for w in warnings {
+            ui.add_space(6.0);
+            note(ui, &w, colors(ui).note, false);
+        }
+    });
+    ui.add_space(8.0);
+    strong(ui, "What's in it?");
+    for label in Label::ALL {
+        if ui.radio(f.label == label, words::label(label)).clicked() {
+            f.label = label;
+        }
+    }
+    ui.add_space(2.0);
+    small(ui, words::label_means(f.label));
+    ui.add_space(8.0);
+    yes_or_no(ui, if f.is_new { "Add" } else { "Save" }, true, presses);
+}
+
+fn draw_name_form(ui: &mut Ui, f: &mut NameForm, window: egui::Vec2, presses: &mut Vec<Press>) {
+    ui.set_width((window.x - 110.0).min(420.0));
+    title(ui, "What is this game called?", 20.0);
+    ui.add(TextEdit::singleline(&mut f.name).hint_text("Name").char_limit(120).desired_width(f32::INFINITY).margin(Margin::symmetric(10, 7)));
+    ui.add_space(8.0);
+    yes_or_no(ui, "Save", !f.name.trim().is_empty(), presses);
+}
+
+fn yes_or_no(ui: &mut Ui, yes: &str, can: bool, presses: &mut Vec<Press>) {
+    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+        if button(ui, yes, Look::Main, can).clicked() {
+            presses.push(Press::Yes);
+        }
+        if button(ui, "Cancel", Look::Plain, true).clicked() {
+            presses.push(Press::No);
+        }
     });
 }
 
@@ -515,7 +695,7 @@ fn settings_text(e: &Entry) -> String {
     let Some(scan) = &e.scan else { return String::new() };
     let (inside, outside): (Vec<_>, Vec<_>) = scan.settings().partition(|g| g.in_install_folder());
     if !outside.is_empty() {
-        format!("Found {} of settings. The game makes fresh ones the next time it starts.", words::amount(outside))
+        format!("Found {} of settings. The game makes fresh ones the next time it starts, and your saves stay.", words::amount(outside))
     } else if !inside.is_empty() {
         format!("The only settings found are in the game's install folder ({}). Check them in the review before you tick any.", words::amount(inside))
     } else {
@@ -526,7 +706,7 @@ fn settings_text(e: &Entry) -> String {
 fn saves_text(e: &Entry) -> String {
     let Some(scan) = &e.scan else { return String::new() };
     if !e.has_saves() {
-        return if scan.save_places_known { "No saves found on this computer yet." } else { "The list doesn't say where this game keeps its saves." }.into();
+        return if scan.save_places_known { "No saves found on this computer yet." } else { "Nothing says where this game keeps its saves." }.into();
     }
     let last = scan.saves().flat_map(|g| &g.files).map(|f| f.modified).max();
     let when = last.map(|t| format!(" Last changed {}.", words::date(&chrono::DateTime::<chrono::Utc>::from(t)))).unwrap_or_default();

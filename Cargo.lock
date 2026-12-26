@@ -1482,7 +1482,7 @@ dependencies = [
 
 [[package]]
 name = "gm-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "flate2",
@@ -1504,7 +1504,7 @@ dependencies = [
 
 [[package]]
 name = "gm-linux"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "gm-core",
  "gm-testing",
@@ -1515,7 +1515,7 @@ dependencies = [
 
 [[package]]
 name = "gm-mac"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "gm-core",
  "gm-testing",
@@ -1526,7 +1526,7 @@ dependencies = [
 
 [[package]]
 name = "gm-testing"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "gm-core",
  "tempfile",
@@ -1534,7 +1534,7 @@ dependencies = [
 
 [[package]]
 name = "gm-window"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "eframe",
@@ -1549,7 +1549,7 @@ dependencies = [
 
 [[package]]
 name = "gm-windows"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "gm-core",

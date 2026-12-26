@@ -3,6 +3,7 @@
 //! Each system's own folder (`windows`, `linux`, `mac`) finds the games and says where that system keeps
 //! things. Everything that decides what may be touched, and every change to a file, happens in here.
 
+pub mod added;
 pub mod backup;
 pub mod catalog;
 pub mod changer;

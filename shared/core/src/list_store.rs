@@ -34,7 +34,7 @@ impl Web for RealWeb {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(std::time::Duration::from_secs(300)))
             .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
-            .user_agent("GameManager/0.2")
+            .user_agent("GameManager/0.3")
             .build()
             .into();
         let mut ask = agent.get(SOURCE);

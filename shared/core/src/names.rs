@@ -54,6 +54,43 @@ pub fn steps_below(root: &Path, path: &Path, ignore_case: bool) -> Option<Vec<St
         .collect()
 }
 
+/// A complete path as plain steps. On Windows the first step is the drive letter, so that it can be written down like
+/// any other path. `None` for network places, and for anything that isn't an ordinary path on a drive.
+pub fn drive_steps(full: &Path) -> Option<Vec<String>> {
+    use std::path::Prefix;
+    let mut out = vec![];
+    let mut rooted = false;
+    for c in full.components() {
+        match c {
+            Component::Prefix(p) => match p.kind() {
+                Prefix::Disk(letter) => out.push((letter as char).to_ascii_uppercase().to_string()),
+                _ => return None,
+            },
+            Component::RootDir => rooted = true,
+            Component::Normal(n) => out.push(n.to_str()?.to_owned()),
+            Component::CurDir | Component::ParentDir => return None,
+        }
+    }
+    (rooted && full.is_absolute()).then_some(out)
+}
+
+/// The way back from [`drive_steps`]. Every step must already be known to be plain.
+pub fn from_drive_steps(steps: &[&str]) -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return (!steps.is_empty()).then(|| Path::new("/").join(steps.iter().collect::<PathBuf>()));
+    }
+    let (letter, rest) = steps.split_first()?;
+    if rest.is_empty() || letter.len() != 1 || !letter.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return None;
+    }
+    Some(Path::new(&format!("{letter}:\\")).join(rest.iter().collect::<PathBuf>()))
+}
+
+/// The top of the drive that holds this path.
+pub fn drive_of(full: &Path) -> Option<&Path> {
+    full.ancestors().last().filter(|p| !p.as_os_str().is_empty())
+}
+
 /// True for links to another place: symbolic links, and junctions on Windows. OneDrive's placeholders are not links.
 pub fn is_link(meta: &Metadata) -> bool {
     meta.file_type().is_symlink()

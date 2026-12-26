@@ -1,11 +1,13 @@
 //! Looks up what one game has on this computer. It only reads.
 
+use crate::added::{self, AddedPlace};
 use crate::catalog::{Catalog, GameData, Location};
+use crate::backup::Reason;
 use crate::folders::{Anchor, DataPath, Folders, Roots};
 use crate::guard::Guard;
 use crate::registry::{self, Registry};
 use crate::stores::{Game, Store};
-use crate::template::{Context, Match, Template};
+use crate::template::{self, Context, Match, Template};
 use crate::{System, names};
 use regex::{Regex, RegexBuilder};
 use std::collections::{BTreeMap, HashSet};
@@ -15,12 +17,14 @@ use std::sync::{Arc, LazyLock};
 use std::time::SystemTime;
 
 const MAX_FILES: usize = 100_000;
-const FAR_MORE: &str = "it holds far more files than settings or saves should";
+pub(crate) const FAR_MORE: &str = "it holds far more files than settings or saves should";
 const LINK: &str = "it's a link to another place";
 
 /// What a file is. The order is by caution: when two mentions of a file are equally exact, the later kind wins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
+    /// Caches, logs and crash reports. A game makes these again by itself.
+    Cache,
     /// The list says this is settings, and nothing says it's a save.
     Settings,
     /// The list doesn't say what it is.
@@ -30,6 +34,13 @@ pub enum Kind {
     /// Settings and saves in the same file or key.
     Mixed,
     Save,
+}
+
+impl Kind {
+    /// True for everything that isn't plainly something the game makes again.
+    pub fn may_be_save(self) -> bool {
+        !matches!(self, Kind::Settings | Kind::Cache)
+    }
 }
 
 fn kind_of(l: &Location) -> Kind {
@@ -62,6 +73,10 @@ pub struct Group {
     pub registry_values: usize,
     /// Other games that also use this place.
     pub shared_with: Vec<String>,
+    /// The user added this place by hand.
+    pub added: bool,
+    /// How many programs an added place holds, which is a sign that a game is installed there.
+    pub programs: usize,
 }
 
 impl Group {
@@ -87,11 +102,27 @@ impl Skipped {
     }
 }
 
+/// One place where the game keeps things, whether or not there is anything in it now.
+#[derive(Clone, Debug)]
+pub struct Place {
+    /// What [`Group::location`] says for the things found here.
+    pub location: String,
+    /// The full path, or a registry key.
+    pub shown: String,
+    pub kind: Kind,
+    pub registry: bool,
+    pub exists: bool,
+    pub added: Option<AddedPlace>,
+    /// Why the app won't use a place that the user added.
+    pub refused: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Scan {
     pub data_name: String,
     pub roots: Roots,
     pub groups: Vec<Group>,
+    pub places: Vec<Place>,
     pub skipped: Vec<Skipped>,
     pub save_places_known: bool,
     /// The store keeps copies of this game's files online.
@@ -102,12 +133,17 @@ pub struct Scan {
 
 impl Scan {
     pub fn settings(&self) -> impl Iterator<Item = &Group> {
-        self.groups.iter().filter(|g| g.kind == Kind::Settings)
+        self.taken_by(Reason::ResetSettings)
     }
 
-    /// Everything that isn't plainly settings.
+    /// Everything that is a save or may be one.
     pub fn saves(&self) -> impl Iterator<Item = &Group> {
-        self.groups.iter().filter(|g| g.kind != Kind::Settings)
+        self.groups.iter().filter(|g| g.kind.may_be_save())
+    }
+
+    /// What the button behind this would take.
+    pub fn taken_by(&self, reason: Reason) -> impl Iterator<Item = &Group> {
+        self.groups.iter().filter(move |g| reason.takes(g.kind))
     }
 }
 
@@ -120,6 +156,8 @@ pub struct Scanner {
     pub installed: Vec<Game>,
     /// The names of the installed games in the location list.
     pub installed_names: HashSet<String>,
+    /// The places the user added, by the key of the game.
+    pub added: BTreeMap<String, Vec<AddedPlace>>,
 }
 
 struct Hit<'a> {
@@ -127,6 +165,8 @@ struct Hit<'a> {
     found: Match,
     anchor: Anchor,
     depth: usize,
+    kind: Kind,
+    added: bool,
 }
 
 impl Scanner {
@@ -145,7 +185,24 @@ impl Scanner {
             .filter(|o| !game.install.as_ref().is_some_and(|mine| names::same_path(o, mine, true)))
             .chain([self.data_dir.clone()])
             .collect();
-        Guard { roots: self.roots(game), off_limits }
+        let added = self.places_of(game).iter().map(|p| p.path.clone()).collect();
+        Guard { roots: self.roots(game), off_limits, added }
+    }
+
+    fn places_of(&self, game: &Game) -> &[AddedPlace] {
+        self.added.get(&game.key()).map_or(&[], Vec::as_slice)
+    }
+
+    /// The places that the user added to this game, as far as the app may use them.
+    pub fn added_templates(&self, game: &Game, guard: &Guard) -> Vec<(Location, Template)> {
+        let usable = self.places_of(game).iter().filter(|p| !p.removed && guard.check_added(&p.path).is_none());
+        usable
+            .filter_map(|p| {
+                let kind = p.label.kind();
+                let l = Location { path: p.path.display().to_string(), settings: kind == Kind::Settings, save: kind == Kind::Save, when: vec![] };
+                Some((l, Template::exact(&added::anchor_for(&p.path, guard)?, &guard.roots)))
+            })
+            .collect()
     }
 
     fn steam_id(game: &Game, data: &GameData) -> Option<String> {
@@ -185,6 +242,7 @@ impl Scanner {
         let guard = self.guard(game);
         let mut skipped = vec![];
         let mut hits: Vec<Hit> = vec![];
+        let mut places: Vec<Place> = vec![];
 
         for (location, template) in self.templates(game, data, &roots) {
             let template = match template {
@@ -194,7 +252,15 @@ impl Scanner {
                     continue;
                 }
             };
-            let Some(root) = roots.get(template.anchor).filter(|r| r.is_dir()) else { continue };
+            let Some(root) = roots.get(template.anchor) else { continue };
+            let shown = template.shown(root).display().to_string();
+            if !places.iter().any(|p| p.shown == shown) {
+                let place = Place { location: location.path.clone(), shown, kind: kind_of(location), registry: false, exists: false, added: None, refused: None };
+                places.push(place);
+            }
+            if !root.is_dir() {
+                continue;
+            }
             let Ok(found) = template.find(root) else {
                 skipped.push(Skipped::new(&location.path, FAR_MORE));
                 continue;
@@ -206,9 +272,29 @@ impl Scanner {
                     skipped.push(Skipped::new(&location.path, why));
                 } else {
                     let depth = found.path.components().count();
-                    hits.push(Hit { location, found, anchor: template.anchor, depth });
+                    hits.push(Hit { location, found, anchor: template.anchor, depth, kind: kind_of(location), added: false });
                 }
             }
+        }
+
+        let mine: Vec<(&AddedPlace, Location)> = self
+            .places_of(game)
+            .iter()
+            .filter(|p| !p.removed)
+            .map(|p| (p, Location { path: p.path.display().to_string(), ..Location::default() }))
+            .collect();
+        for (p, location) in &mine {
+            let meta = fs::symlink_metadata(&p.path).ok();
+            let anchor = added::anchor_for(&p.path, &guard).map(|d| d.anchor);
+            // Checked again each time: the folder, or what else lives in it, may have changed since it was added.
+            let refused = guard.check_added(&p.path).or_else(|| anchor.is_none().then(|| "its name has a character this app can't handle safely".into()));
+            let kind = p.label.kind();
+            if let (None, Some(meta), Some(anchor)) = (&refused, &meta, anchor) {
+                let found = Match { path: p.path.clone(), is_dir: meta.is_dir() };
+                hits.push(Hit { location, found, anchor, depth: p.path.components().count(), kind, added: true });
+            }
+            let (shown, exists) = (location.path.clone(), meta.is_some());
+            places.push(Place { location: shown.clone(), shown, kind, registry: false, exists, added: Some((*p).clone()), refused });
         }
 
         // A file can be listed more than once. The most exact mention wins; on a tie, the one that keeps it safe.
@@ -227,18 +313,24 @@ impl Scanner {
                     skipped.push(Skipped::new(full.to_string_lossy(), "its name has a character this app can't handle safely"));
                     continue;
                 };
-                let mut kind = kind_of(hit.location);
-                if kind == Kind::Settings && hit.found.is_dir {
+                let mut kind = hit.kind;
+                if !kind.may_be_save() || kind == Kind::Unknown {
                     let below = full.strip_prefix(&hit.found.path).unwrap_or(&full);
-                    if looks_like_save(below) || other_saves.iter().any(|t| t.covers(&path, &roots)) {
-                        kind = Kind::LooksLikeSave;
+                    if hit.found.is_dir && (looks_like_save(below) || other_saves.iter().any(|t| t.covers(&path, &roots))) {
+                        // A place without a label stays without one, which protects it just as well.
+                        kind = if kind == Kind::Unknown { kind } else { Kind::LooksLikeSave };
+                    } else if is_cache(&path, below.components().count(), hit.added) {
+                        kind = Kind::Cache;
                     }
                 }
                 let key = names::path_key(&full, names::HOST_FOLDS);
-                if let Some((_, old, old_kind)) = files.get(&key)
-                    && (hits[*old].depth > hit.depth || (hits[*old].depth == hit.depth && *old_kind >= kind))
-                {
-                    continue;
+                if let Some((_, old, old_kind)) = files.get(&key) {
+                    let old = &hits[*old];
+                    // What the user says settles a place that the list has no label for, but never makes a save less than one.
+                    let stays = if hit.added && !old.added { hit.kind == Kind::Unknown || (*old_kind != Kind::Unknown && *old_kind >= kind) } else { *old_kind >= kind };
+                    if old.depth > hit.depth || (old.depth == hit.depth && stays) {
+                        continue;
+                    }
                 }
                 files.insert(key, (FoundFile { path, full, size, modified }, i, kind));
             }
@@ -257,11 +349,14 @@ impl Scanner {
                     files: vec![],
                     registry: None,
                     registry_values: 0,
-                    shared_with: self.shared_with(&hit.location.path, &data.name),
+                    shared_with: self.shared_with(game, data, hit, &roots),
+                    added: hit.added,
+                    programs: 0,
                 });
                 groups.len() - 1
             });
             let g = &mut groups[at];
+            g.programs += usize::from(hit.added && added::is_program(&file.full));
             let top = if hit.found.is_dir { Some(hit.found.path.as_path()) } else { hit.found.path.parent() };
             g.folder = common_folder(g.folder.take(), top);
             g.files.push(file);
@@ -271,7 +366,7 @@ impl Scanner {
         // A game with folders of its own has a registry of its own as well, inside its Proton or Wine folder.
         let registry_left = has_registry && game.folders.is_some();
         if has_registry && !registry_left {
-            self.scan_registry(game, data, reg, &mut groups, &mut skipped);
+            self.scan_registry(game, data, reg, &mut groups, &mut places, &mut skipped);
         }
         if registry_left {
             for l in data.registry.iter().filter(|l| l.applies(System::Windows, game.store)) {
@@ -279,6 +374,9 @@ impl Scanner {
             }
         }
 
+        for p in places.iter_mut().filter(|p| p.added.is_none()) {
+            p.exists = groups.iter().any(|g| g.location == p.location);
+        }
         groups.sort_by_key(|g| (g.in_install_folder(), g.registry.is_some(), names::fold(&g.location), g.kind));
         let mut seen = HashSet::new();
         skipped.retain(|s| seen.insert(s.clone()));
@@ -286,6 +384,7 @@ impl Scanner {
         Scan {
             data_name: data.name.clone(),
             groups,
+            places,
             skipped,
             save_places_known,
             cloud: data.cloud.iter().any(|s| game.store.is_listed_as(s)),
@@ -294,7 +393,7 @@ impl Scanner {
         }
     }
 
-    fn scan_registry(&self, game: &Game, data: &GameData, reg: &dyn Registry, groups: &mut Vec<Group>, skipped: &mut Vec<Skipped>) {
+    fn scan_registry(&self, game: &Game, data: &GameData, reg: &dyn Registry, groups: &mut Vec<Group>, places: &mut Vec<Place>, skipped: &mut Vec<Skipped>) {
         let entries: Vec<&Location> = data.registry.iter().filter(|l| l.applies(System::Windows, game.store)).collect();
         for l in &entries {
             if let Some(why) = registry::refusal(&l.path) {
@@ -303,6 +402,15 @@ impl Scanner {
                 }
                 continue;
             }
+            places.push(Place {
+                location: l.path.clone(),
+                shown: l.path.replace('/', "\\"),
+                kind: kind_of(l),
+                registry: true,
+                exists: false,
+                added: None,
+                refused: None,
+            });
             let key = match reg.read(&l.path) {
                 Ok(Some(k)) => k,
                 Ok(None) => continue,
@@ -326,12 +434,48 @@ impl Scanner {
                 files: vec![],
                 registry_values: key.count(),
                 registry: Some(l.path.clone()),
-                shared_with: self.shared_with(&l.path, &data.name),
+                shared_with: self.listed_for_others(&l.path, &data.name),
+                added: false,
+                programs: 0,
             });
         }
     }
 
-    fn shared_with(&self, location: &str, name: &str) -> Vec<String> {
+    /// The other games that would lose something too.
+    fn shared_with(&self, game: &Game, data: &GameData, hit: &Hit, roots: &Roots) -> Vec<String> {
+        let mut out = if hit.added { vec![] } else { self.listed_for_others(&hit.location.path, &data.name) };
+        let mut add = |name: &str| {
+            if name != data.name && name != game.name && !out.iter().any(|o| o == name) {
+                out.push(name.to_owned());
+            }
+        };
+        if hit.added
+            && let Some(path) = roots.data_path(hit.anchor, &hit.found.path)
+        {
+            // The list only knows its own way of writing places, so ask about this one and about each folder around it.
+            let steps = path.steps();
+            for i in 1..=steps.len() {
+                let Some(text) = template::list_text(hit.anchor, &steps[..i].join("/")) else { break };
+                if i == steps.len() {
+                    self.listed_for_others(&text, &data.name).iter().for_each(|n| add(n));
+                } else {
+                    self.catalog.others_at(&text, &data.name).into_iter().filter(|n| self.installed_names.contains(*n)).for_each(&mut add);
+                }
+            }
+            if let (Anchor::Steam, [_, _, id, ..]) = (hit.anchor, &steps[..]) {
+                self.installed.iter().filter(|g| g.store == Store::Steam && g.id == **id && g.key() != game.key()).for_each(|g| add(&g.name));
+            }
+        }
+        for other in self.installed.iter().filter(|g| g.key() != game.key()) {
+            let touches = |p: &AddedPlace| !p.removed && (names::is_same_or_inside(&p.path, &hit.found.path, true) || names::is_same_or_inside(&hit.found.path, &p.path, true));
+            if self.places_of(other).iter().any(touches) {
+                add(&other.name);
+            }
+        }
+        out
+    }
+
+    fn listed_for_others(&self, location: &str, name: &str) -> Vec<String> {
         let inside = self.catalog.others_inside(location, name).into_iter();
         let at = self.catalog.others_at(location, name).into_iter().filter(|n| self.installed_names.contains(*n));
         let mut out: Vec<String> = vec![];
@@ -356,9 +500,43 @@ static SAVE_NAME: LazyLock<Regex> = LazyLock::new(|| {
     RegexBuilder::new(r"save|slot[ _-]?\d|checkpoint|\.(sav|sl2|ess|fos|lsv|rpgsave|rmmzsave|rvdata2?|rxdata|gvas|profile)$").case_insensitive(true).build().unwrap()
 });
 
+static CACHE_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    RegexBuilder::new(r"^((code|gpu|shader|web|d3ds?|dx|gl|vk|vulkan|pipeline|pso|dawn(graphite|webgpu)?|gr ?shader|service ?worker)?[ _-]?caches?([ _-]?\d+)?|(crash(es|reports?|dumps?|reportclient|pad)?|dumps|logs?))$")
+        .case_insensitive(true)
+        .build()
+        .unwrap()
+});
+
+/// Folder names that only ever mean caches, logs and crash reports.
+pub(crate) fn is_cache_name(name: &str) -> bool {
+    CACHE_NAME.is_match(name)
+}
+
+/// True for a file in such a folder, or one that is a log itself. `below` is how many names come after the
+/// listed place. The name of a place that the user picked says nothing, because the user has said what it is.
+fn is_cache(path: &DataPath, below: usize, picked: bool) -> bool {
+    let steps = path.steps();
+    let (file, folders) = steps.split_last().unwrap_or((&"", &[]));
+    let lower = names::fold(file);
+    if [".log", ".dmp", ".mdmp", ".upipelinecache", ".ushaderprecache"].iter().any(|e| lower.ends_with(e)) || lower == "output_log.txt" {
+        return true;
+    }
+    // The first name is usually the game's own, and a game may well be called "Crash".
+    let from = (steps.len() - below.min(steps.len())).saturating_sub(usize::from(!picked)).max(usize::from(path.anchor != Anchor::Install));
+    folders.iter().skip(from).any(|s| is_cache_name(s))
+}
+
 /// Unreal keeps everything, settings too, in a folder called "Saved", so that word alone says nothing.
-fn looks_like_save(below: &Path) -> bool {
+pub(crate) fn looks_like_save(below: &Path) -> bool {
     step_names(below).any(|s| s.eq_ignore_ascii_case("wgs") || (!s.eq_ignore_ascii_case("Saved") && SAVE_NAME.is_match(&s)))
+}
+
+/// Every file of a place that the user picked, or `None` when there are far too many.
+pub(crate) fn list_files(path: &Path, is_dir: bool) -> Option<Vec<(PathBuf, u64, SystemTime)>> {
+    let mut out = vec![];
+    let whole = files_of(&Match { path: path.to_path_buf(), is_dir }, &mut out, &mut vec![]);
+    out.sort();
+    whole.then_some(out)
 }
 
 /// Lists the files of a match, without following links. False when there are far too many.

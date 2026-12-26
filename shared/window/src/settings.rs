@@ -1,5 +1,6 @@
 //! What the app remembers between starts.
 
+use gm_core::added::AddedPlace;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io;
@@ -16,9 +17,12 @@ pub struct AddedGame {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct Settings {
-    /// Games the user matched by hand, from the game's key to its name in the location list.
+    /// Games the user matched by hand, from the game's key to its name in the location list. No name means that the
+    /// game isn't in the list.
     pub matches: BTreeMap<String, String>,
     pub added: Vec<AddedGame>,
+    /// Places the user added, from the game's key. Those taken off again stay in here, marked as removed.
+    pub places: BTreeMap<String, Vec<AddedPlace>>,
 }
 
 impl Settings {
