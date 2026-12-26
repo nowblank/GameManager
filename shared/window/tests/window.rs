@@ -519,6 +519,17 @@ fn a_custom_game_with_custom_folders() {
     s.press("Remove from list");
     assert_eq!(t.snapshot(), before);
     assert!(Settings::load(&t.w.app).added.is_empty());
+
+    // Its backups keep it in the list, and adding the folder again brings back the same page.
+    assert_eq!(s.app().entries.iter().filter(|e| e.game.name == "Old Pinball").map(|e| e.installed).collect::<Vec<_>>(), [false]);
+    pick(&game);
+    s.press("Add game");
+    assert_eq!(s.app().entries.iter().filter(|e| e.game.name == "Old Pinball").map(|e| (e.installed, e.backups.len())).collect::<Vec<_>>(), [(true, 3)]);
+
+    // A damaged settings file falls back to the one before.
+    drop(s);
+    fs::write(t.w.app.join("settings.json"), "{").unwrap();
+    assert!(!Settings::load(&t.w.app).places.is_empty());
 }
 
 #[test]

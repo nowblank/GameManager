@@ -86,6 +86,21 @@ pub fn from_drive_steps(steps: &[&str]) -> Option<PathBuf> {
     Some(Path::new(&format!("{letter}:\\")).join(rest.iter().collect::<PathBuf>()))
 }
 
+/// The place a picked path really leads to, when there is a link in it.
+pub fn through_links(path: &Path) -> PathBuf {
+    let tidied = tidy(path);
+    if !cfg!(windows) {
+        return fs::canonicalize(path).unwrap_or(tidied);
+    }
+    let Some(steps) = drive_steps(&tidied) else { return tidied };
+    if drive_of(&tidied).is_some_and(|top| find_link(top, &steps[1..]).is_none()) {
+        return tidied;
+    }
+    // Windows writes it with a mark in front that means "exactly this path". Anything that isn't on a drive keeps its old name and is refused later on.
+    let real = fs::canonicalize(path).ok().and_then(|p| p.to_str().map(str::to_owned));
+    real.and_then(|r| r.strip_prefix(r"\\?\").map(PathBuf::from)).filter(|p| drive_steps(p).is_some()).unwrap_or(tidied)
+}
+
 /// The top of the drive that holds this path.
 pub fn drive_of(full: &Path) -> Option<&Path> {
     full.ancestors().last().filter(|p| !p.as_os_str().is_empty())

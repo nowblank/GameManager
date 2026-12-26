@@ -171,7 +171,9 @@ impl SavePack<'_> {
             return Err("it holds far too many files".into());
         }
         let info = read_info(&mut zip)?;
-        if info.game != data.name {
+        // A game that isn't in the list goes by the name the user gave it, and that can change. Its saves still only go
+        // to places that the user added.
+        if info.game != data.name && data.has_locations() {
             return Err(Trouble::unchanged(format!(
                 "This file holds saves for \"{}\", not for \"{}\". Open that game's page to import it.",
                 info.game, data.name

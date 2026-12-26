@@ -386,3 +386,87 @@ fn a_games_own_folder_can_be_a_program_but_not_the_system() {
         assert_eq!(g.check_game_folder(&w.dir(p)).is_none(), ok, "{p}");
     }
 }
+
+/// More places that belong to other programs, and good ones that look a lot like them.
+#[test]
+fn other_programs_are_told_from_games() {
+    let w = World::windows();
+    let u = "Users/Tester";
+    for (bad, good) in [
+        ("OneDrive - Contoso", "OneDrive - Contoso/Farm"),
+        ("OneDrive/Pictures", "OneDrive/Documents/My Games/Farm"),
+        ("AppData/Roaming/Thunderbird/Profiles", "AppData/Roaming/Farm"),
+        ("AppData/Roaming/Bitcoin", "AppData/Roaming/Bitcoin Tycoon"),
+        ("AppData/Local/Packages/Microsoft.MicrosoftStickyNotes_8/LocalState", "AppData/Local/Packages/Maker.Farm_1/LocalState"),
+        ("AppData/Local/Packages/Maker.Farm_1", "AppData/Local/Programs/Farm/saves"),
+        ("AppData/Local/Packages/Maker.Farm_1/SystemAppData/wgs", "AppData/Local/VirtualStore/Program Files (x86)/Farm"),
+        ("AppData/Local/VirtualStore/Windows", "AppData/Local/VirtualStore/ProgramData/Farm"),
+        ("AppData/Local/Programs/Microsoft VS Code", "Downloads/Farm"),
+        ("../Public/Pictures", "../Public/Documents/Farm"),
+        ("../../Program Files/Microsoft Office", "../../Program Files/Microsoft Games/Age of Farms"),
+        ("../../D/SteamLibrary/steamapps/workshop/content", "../../D/SteamLibrary/steamapps/workshop/content/100/7"),
+        ("../../D/SteamLibrary/steamapps/shadercache/100", "../../D/SteamLibrary/steamapps/common/Farm/saves"),
+    ] {
+        let place = |p: &str| match p.strip_prefix("../../") {
+            Some(rest) => w.dir(rest),
+            None => w.dir(&p.strip_prefix("../").map_or(format!("{u}/{p}"), |rest| format!("Users/{rest}"))),
+        };
+        assert!(why_not(&w, &place(bad)).is_some(), "{bad} was accepted");
+        assert_eq!(why_not(&w, &place(good)), None, "{good}");
+    }
+    // Steam's own folders don't get in the way of a game inside them, also where Linux puts them.
+    w.dir("Program Files/Steam/userdata/123/100/remote");
+    assert_eq!(why_not(&w, &w.path(Anchor::Steam, "userdata/123/100/remote")), None);
+    let mut w = World::linux();
+    let steam = w.dir("home/tester/.local/share/Steam");
+    let install = w.dir("home/tester/.local/share/Steam/steamapps/common/Space Farm/saves").parent().unwrap().to_path_buf();
+    w.game.install = Some(install.clone());
+    w.game.steam = Some(steam.clone());
+    let save = install.join("saves").join("one.sav");
+    fs::write(&save, "level 40").unwrap();
+    assert!(why_not(&w, &install).is_some() && why_not(&w, &steam).is_some() && why_not(&w, &steam.join("steamapps")).is_some());
+    w.add(&install.join("saves"), Label::Saves).unwrap();
+    let before = w.snapshot();
+    let b = w.clear_all(&data(&[])).unwrap();
+    assert!(!save.exists());
+    w.restore(&b, &data(&[])).unwrap();
+    assert_eq!(w.snapshot(), before);
+}
+
+#[test]
+fn a_games_database_is_never_a_log() {
+    for label in ["settings", ""] {
+        let w = World::windows();
+        let files = ["Local Storage/leveldb/000003.log", "IndexedDB/farm.indexeddb.leveldb/000012.log", "Local Storage/leveldb/LOG", "worlds/a/db/000123.log"].map(|f| w.file(Anchor::Roaming, &format!("Farm/{f}"), "progress"));
+        let log = w.file(Anchor::Roaming, "Farm/Player.log", "x");
+        let s = w.scan(&data(&[l("<winAppData>/Farm", label)]));
+        for f in files {
+            assert!(!s.taken_by(Reason::ClearCache).any(|g| g.files.iter().any(|x| x.full == f)), "{f:?}");
+        }
+        assert_eq!(kind_of(&s, &log), Some(Kind::Cache));
+        if label == "settings" {
+            assert_eq!(kind_of(&s, &w.path(Anchor::Roaming, "Farm/Local Storage/leveldb/000003.log")), Some(Kind::LooksLikeSave));
+        }
+    }
+}
+
+#[test]
+fn a_more_exact_place_of_your_own_never_hides_a_listed_save() {
+    let mut w = World::windows();
+    let save = w.file(Anchor::Documents, "Farm/World/one.bin", "x");
+    w.add(save.parent().unwrap(), Label::Cache).unwrap();
+    assert_eq!(kind_of(&w.scan(&data(&[l("<winDocuments>/Farm", "save")])), &save), Some(Kind::Save));
+    assert_eq!(kind_of(&w.scan(&data(&[l("<winDocuments>/Farm", "")])), &save), Some(Kind::Cache));
+}
+
+#[test]
+fn a_picked_link_leads_to_the_real_folder() {
+    let mut w = World::windows();
+    let real = w.dir("E/Farm Data");
+    fs::write(real.join("a.ini"), "x").unwrap();
+    w.dir("D");
+    link(&w.root.join("D").join("Farm"), &real);
+    w.add(&w.root.join("D").join("Farm"), Label::Settings).unwrap();
+    assert!(w.added[0].path.ends_with(Path::new("E").join("Farm Data")), "{:?}", w.added);
+    assert_eq!(w.reset(&data(&[])).unwrap().files.len(), 1);
+}

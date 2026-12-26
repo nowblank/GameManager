@@ -592,7 +592,7 @@ impl App {
     }
 
     fn add_game(&mut self, picked: PathBuf) {
-        let folder = names::tidy(&picked);
+        let folder = names::through_links(&picked);
         let holds_more = folder.parent().is_none() || self.pc.folders.all().any(|p| names::is_same_or_inside(p, &folder, names::HOST_FOLDS));
         let shared = System::here() == System::Mac && folder == std::path::Path::new("/Applications");
         if holds_more || shared {
@@ -611,8 +611,15 @@ impl App {
             return;
         }
         let known = self.entries.iter().find(|e| e.game.install.as_ref().is_some_and(|d| names::same_path(d, &folder, names::HOST_FOLDS)));
-        if let Some(e) = known {
+        if let Some(e) = known.filter(|e| e.installed) {
             return self.press(Press::Select(e.game.key()));
+        }
+        // Taken off the list before, and still here because of its backups. Adding it again brings back the same page.
+        if let Some(e) = known.filter(|e| e.game.store == Store::Other) {
+            let key = e.game.key();
+            self.settings.added.push(AddedGame { id: e.game.id.clone(), name: e.game.name.clone(), folder });
+            self.save_settings();
+            return self.rebuild(Some(key), |_| {});
         }
         let name = folder.file_name().unwrap_or_default().to_string_lossy();
         let name = name.strip_suffix(".app").unwrap_or(&name).to_owned();
@@ -928,6 +935,10 @@ impl App {
         let mut warnings: Vec<String> = e.cloud_notice().into_iter().collect();
         if p.moved_account {
             warnings.push("These saves came from another account. They'll go to this computer's account folder, but some games only load saves from the account that made them.".into());
+        }
+        let own_name = e.scan_data().name.clone();
+        if p.info.game != own_name {
+            warnings.push(format!("This file was exported for \"{}\". Only go on if that's the same game as {own_name}.", p.info.game));
         }
         if let Some(first) = p.left_out.first() {
             warnings.push(format!("{} in this .zip won't be used. First one: {}, because {}.", words::files(p.left_out.len()), first.place, first.reason));

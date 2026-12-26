@@ -76,7 +76,7 @@ pub fn is_program(path: &Path) -> bool {
 /// Turns what the user picked into a place that may be added, or says in plain words why not.
 pub fn look(picked: &Path, guard: &Guard) -> Result<Look, String> {
     // Links in the way are followed once, here, so that what the user sees is the real place.
-    let path = if cfg!(windows) { names::tidy(picked) } else { fs::canonicalize(picked).unwrap_or_else(|_| names::tidy(picked)) };
+    let path = names::through_links(picked);
     let meta = fs::symlink_metadata(&path).map_err(|_| "it isn't there".to_owned())?;
     if names::is_link(&meta) {
         return Err("it's a link to another place".into());

@@ -4,7 +4,7 @@ use crate::added::{self, AddedPlace};
 use crate::catalog::{Catalog, GameData, Location};
 use crate::backup::Reason;
 use crate::folders::{Anchor, DataPath, Folders, Roots};
-use crate::guard::Guard;
+use crate::guard::{Guard, is_xbox_save_store};
 use crate::registry::{self, Registry};
 use crate::stores::{Game, Store};
 use crate::template::{self, Context, Match, Template};
@@ -18,6 +18,7 @@ use std::time::SystemTime;
 
 const MAX_FILES: usize = 100_000;
 pub(crate) const FAR_MORE: &str = "it holds far more files than settings or saves should";
+const XBOX: &str = "Xbox app saves use their own format, which this version leaves alone";
 const LINK: &str = "it's a link to another place";
 
 /// What a file is. The order is by caution: when two mentions of a file are equally exact, the later kind wins.
@@ -267,7 +268,7 @@ impl Scanner {
             };
             for found in found {
                 if is_xbox_save_store(&found.path) {
-                    skipped.push(Skipped::new(&location.path, "Xbox app saves use their own format, which this version leaves alone"));
+                    skipped.push(Skipped::new(&location.path, XBOX));
                 } else if let Some(why) = guard.check(template.anchor, &found.path) {
                     skipped.push(Skipped::new(&location.path, why));
                 } else {
@@ -309,6 +310,10 @@ impl Scanner {
                 continue;
             }
             for (full, size, modified) in inside {
+                if is_xbox_save_store(&full) {
+                    skipped.push(Skipped::new(&hit.location.path, XBOX));
+                    continue;
+                }
                 let Some(path) = roots.data_path(hit.anchor, &full).filter(|p| roots.is_plain(p)) else {
                     skipped.push(Skipped::new(full.to_string_lossy(), "its name has a character this app can't handle safely"));
                     continue;
@@ -326,9 +331,16 @@ impl Scanner {
                 let key = names::path_key(&full, names::HOST_FOLDS);
                 if let Some((_, old, old_kind)) = files.get(&key) {
                     let old = &hits[*old];
-                    // What the user says settles a place that the list has no label for, but never makes a save less than one.
-                    let stays = if hit.added && !old.added { hit.kind == Kind::Unknown || (*old_kind != Kind::Unknown && *old_kind >= kind) } else { *old_kind >= kind };
-                    if old.depth > hit.depth || (old.depth == hit.depth && stays) {
+                    let (exact, same) = (old.depth > hit.depth, old.depth == hit.depth);
+                    // What the user says settles a place that the list has no label for. It never makes a save less than
+                    // one, however exact the place is, because a save would then go without a warning.
+                    let stays = if hit.added && !old.added {
+                        let labelled = *old_kind != Kind::Unknown;
+                        exact || (labelled && old_kind.may_be_save() && *old_kind > kind) || (same && (hit.kind == Kind::Unknown || (labelled && *old_kind >= kind)))
+                    } else {
+                        exact || (same && *old_kind >= kind)
+                    };
+                    if stays {
                         continue;
                     }
                 }
@@ -492,10 +504,6 @@ fn step_names(path: &Path) -> impl Iterator<Item = String> {
     path.components().map(|c| c.as_os_str().to_string_lossy().into_owned())
 }
 
-fn is_xbox_save_store(path: &Path) -> bool {
-    step_names(path).any(|s| s.eq_ignore_ascii_case("wgs")) && step_names(path).any(|s| s.eq_ignore_ascii_case("SystemAppData"))
-}
-
 static SAVE_NAME: LazyLock<Regex> = LazyLock::new(|| {
     RegexBuilder::new(r"save|slot[ _-]?\d|checkpoint|\.(sav|sl2|ess|fos|lsv|rpgsave|rmmzsave|rvdata2?|rxdata|gvas|profile)$").case_insensitive(true).build().unwrap()
 });
@@ -518,6 +526,10 @@ fn is_cache(path: &DataPath, below: usize, picked: bool) -> bool {
     let steps = path.steps();
     let (file, folders) = steps.split_last().unwrap_or((&"", &[]));
     let lower = names::fold(file);
+    // Browser parts and some engines keep real data in files such as "000003.log".
+    if lower.strip_suffix(".log").is_some_and(|stem| stem.bytes().all(|b| b.is_ascii_digit())) || steps.iter().any(|s| is_database(s)) {
+        return false;
+    }
     if [".log", ".dmp", ".mdmp", ".upipelinecache", ".ushaderprecache"].iter().any(|e| lower.ends_with(e)) || lower == "output_log.txt" {
         return true;
     }
@@ -526,9 +538,15 @@ fn is_cache(path: &DataPath, below: usize, picked: bool) -> bool {
     folders.iter().skip(from).any(|s| is_cache_name(s))
 }
 
+/// Folders where games made with browser parts keep their progress.
+fn is_database(name: &str) -> bool {
+    let lower = names::fold(name);
+    lower.ends_with("leveldb") || ["local storage", "indexeddb", "session storage"].contains(&lower.as_str())
+}
+
 /// Unreal keeps everything, settings too, in a folder called "Saved", so that word alone says nothing.
 pub(crate) fn looks_like_save(below: &Path) -> bool {
-    step_names(below).any(|s| s.eq_ignore_ascii_case("wgs") || (!s.eq_ignore_ascii_case("Saved") && SAVE_NAME.is_match(&s)))
+    step_names(below).any(|s| s.eq_ignore_ascii_case("wgs") || is_database(&s) || (!s.eq_ignore_ascii_case("Saved") && SAVE_NAME.is_match(&s)))
 }
 
 /// Every file of a place that the user picked, or `None` when there are far too many.
