@@ -380,11 +380,26 @@ fn saves_from_an_added_place_can_be_exported_and_come_back_only_there() {
 fn a_games_own_folder_can_be_a_program_but_not_the_system() {
     let w = World::windows();
     let none = Game::new(Store::Other, "", "", None);
-    let g = Guard { roots: gm_core::folders::Roots { install: None, folders: w.folders.clone(), ..w.scanner(&[]).roots(&none) }, off_limits: vec![], added: vec![] };
+    let g = Guard::new(w.scanner(&[]).roots(&none), vec![], vec![]);
     w.dir("Windows/System32/drivers");
     for (p, ok) in [("D/Pinball", true), ("Program Files/Pinball", true), ("Program Files/Steam/steamapps/common/Pinball", true), ("Users/Tester/Downloads/Pinball", true), ("Windows/System32/drivers", false), ("Program Files", false), ("Program Files/Steam", false), ("Users/Tester/AppData/Roaming/Microsoft", false)] {
         assert_eq!(g.check_game_folder(&w.dir(p)).is_none(), ok, "{p}");
     }
+}
+
+/// Documents moved to another drive, with only a link left where the system looks for it.
+#[test]
+fn a_main_folder_is_known_by_its_real_name_too() {
+    let mut w = World::windows();
+    let docs = w.folders.get(Anchor::Documents).unwrap().to_path_buf();
+    let real = w.dir("E/Docs");
+    fs::remove_dir(&docs).unwrap();
+    link(&docs, &real);
+    assert!(why_not(&w, &docs).is_some() && why_not(&w, &real).is_some());
+    let farm = w.dir("E/Docs/Farm");
+    fs::write(farm.join("a.ini"), "x").unwrap();
+    w.add(&farm, Label::Settings).unwrap();
+    assert_eq!(w.reset(&data(&[])).unwrap().files.len(), 1);
 }
 
 /// More places that belong to other programs, and good ones that look a lot like them.

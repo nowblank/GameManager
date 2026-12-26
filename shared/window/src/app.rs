@@ -603,7 +603,7 @@ impl App {
         let main_place = self.scanner.as_ref().and_then(|s| {
             let none = Game::new(Store::Other, "", "", None);
             // A folder inside another game is allowed here: some games come with a second one.
-            Guard { off_limits: vec![self.pc.data_dir.clone()], ..s.guard(&none) }.check_game_folder(&folder)
+            Guard::new(s.roots(&none), vec![self.pc.data_dir.clone()], vec![]).check_game_folder(&folder)
         });
         let holds_games = self.entries.iter().any(|e| e.game.install.as_ref().is_some_and(|d| names::is_inside(d, &folder, names::HOST_FOLDS)));
         if let Some(why) = main_place.or_else(|| holds_games.then(|| "other games are installed inside it".into())) {

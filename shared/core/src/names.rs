@@ -86,19 +86,17 @@ pub fn from_drive_steps(steps: &[&str]) -> Option<PathBuf> {
     Some(Path::new(&format!("{letter}:\\")).join(rest.iter().collect::<PathBuf>()))
 }
 
-/// The place a picked path really leads to, when there is a link in it.
+/// The place a picked path really leads to. Anything that isn't on a drive keeps its old name, and is refused later on.
 pub fn through_links(path: &Path) -> PathBuf {
-    let tidied = tidy(path);
-    if !cfg!(windows) {
-        return fs::canonicalize(path).unwrap_or(tidied);
-    }
-    let Some(steps) = drive_steps(&tidied) else { return tidied };
-    if drive_of(&tidied).is_some_and(|top| find_link(top, &steps[1..]).is_none()) {
-        return tidied;
-    }
-    // Windows writes it with a mark in front that means "exactly this path". Anything that isn't on a drive keeps its old name and is refused later on.
-    let real = fs::canonicalize(path).ok().and_then(|p| p.to_str().map(str::to_owned));
-    real.and_then(|r| r.strip_prefix(r"\\?\").map(PathBuf::from)).filter(|p| drive_steps(p).is_some()).unwrap_or(tidied)
+    real_path(path).unwrap_or_else(|| tidy(path))
+}
+
+/// The one true way to write the path of something on a drive: no links, and no short names such as "PROGRA~1".
+pub fn real_path(path: &Path) -> Option<PathBuf> {
+    let real = fs::canonicalize(path).ok()?;
+    // Windows puts a mark in front that means "exactly this path".
+    let real = if cfg!(windows) { PathBuf::from(real.to_str()?.strip_prefix(r"\\?\")?) } else { real };
+    drive_steps(&real).map(|_| real)
 }
 
 /// The top of the drive that holds this path.

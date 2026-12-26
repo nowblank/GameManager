@@ -11,6 +11,15 @@ pub struct Guard {
     pub off_limits: Vec<PathBuf>,
     /// Places the user added to this game by hand, also the ones taken off its page since.
     pub added: Vec<PathBuf>,
+    /// Where the main folders and the off-limits places really are, when that is written differently. Someone can pick
+    /// "D:\\Docs" while Windows only knows it as a Documents folder with a link in it.
+    pub real: Real,
+}
+
+#[derive(Default)]
+pub struct Real {
+    main: Vec<PathBuf>,
+    off_limits: Vec<PathBuf>,
 }
 
 const OTHERS: &str = "it belongs to the system or to other programs";
@@ -162,7 +171,21 @@ fn check_library(steps: &[String]) -> Option<&'static str> {
     check_shared(&steps[1..])
 }
 
+/// Everything that must never go as a whole.
+fn main_folders(r: &Roots) -> impl Iterator<Item = &PathBuf> {
+    r.folders.all().chain(r.computer.all()).chain(&r.install).chain(&r.steam)
+}
+
+fn real_ones<'a>(places: impl Iterator<Item = &'a PathBuf>) -> Vec<PathBuf> {
+    places.filter_map(|p| names::real_path(p).filter(|r| !names::same_path(r, p, true))).collect()
+}
+
 impl Guard {
+    pub fn new(roots: Roots, off_limits: Vec<PathBuf>, added: Vec<PathBuf>) -> Guard {
+        let real = Real { main: real_ones(main_folders(&roots)), off_limits: real_ones(off_limits.iter()) };
+        Guard { roots, off_limits, added, real }
+    }
+
     /// Returns `None` when the path may be used, or a plain reason why it may not.
     pub fn check(&self, anchor: Anchor, full: &Path) -> Option<String> {
         self.reason(anchor, full).map(str::to_owned)
@@ -202,12 +225,11 @@ impl Guard {
     /// Protects what must never go as a whole, and what belongs to others. This is compared loosely, because being too
     /// careful here does no harm.
     fn main_or_others(&self, full: &Path) -> Option<&'static str> {
-        let r = &self.roots;
-        let main = r.folders.all().chain(r.computer.all()).chain(&r.install).chain(&r.steam);
+        let main = main_folders(&self.roots).chain(&self.real.main).chain(&self.real.off_limits);
         if main.chain(&self.off_limits).any(|p| names::is_same_or_inside(p, full, true)) {
             return Some(MAIN);
         }
-        let others = self.off_limits.iter().any(|p| names::is_same_or_inside(full, p, true));
+        let others = self.off_limits.iter().chain(&self.real.off_limits).any(|p| names::is_same_or_inside(full, p, true));
         others.then_some("it belongs to another game or to this app")
     }
 

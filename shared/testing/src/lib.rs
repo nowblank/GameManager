@@ -43,8 +43,8 @@ fn made(path: PathBuf) -> PathBuf {
 impl World {
     fn new(fill: impl FnOnce(&Path, &mut Folders)) -> World {
         let temp = tempfile::Builder::new().prefix("gm-test-").tempdir().unwrap();
-        // On a Mac the temporary folder is behind a link, and this app never works through links.
-        let root = if cfg!(windows) { temp.path().to_path_buf() } else { fs::canonicalize(temp.path()).unwrap() };
+        // The temporary folder can be behind a link or have a short name, and this app never works through those.
+        let root = names::real_path(temp.path()).unwrap();
         let mut folders = Folders { user: "tester".into(), ..Folders::default() };
         fill(&root, &mut folders);
         for p in folders.all() {

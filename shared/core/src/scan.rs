@@ -187,7 +187,7 @@ impl Scanner {
             .chain([self.data_dir.clone()])
             .collect();
         let added = self.places_of(game).iter().map(|p| p.path.clone()).collect();
-        Guard { roots: self.roots(game), off_limits, added }
+        Guard::new(self.roots(game), off_limits, added)
     }
 
     fn places_of(&self, game: &Game) -> &[AddedPlace] {
