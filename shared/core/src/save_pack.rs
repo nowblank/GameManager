@@ -3,7 +3,7 @@
 use crate::backup::{SavedFile, SavedKey};
 use crate::catalog::{GameData, Location};
 use crate::changer::{FileToWrite, Trouble};
-use crate::file_ops::{self, FileOps, Marks};
+use crate::file_ops::{self, FileOps, Marks, patiently};
 use crate::folders::{Anchor, DataPath, Roots};
 use crate::guard::Guard;
 use crate::names;
@@ -101,7 +101,11 @@ impl SavePack<'_> {
         let mut temp = target.as_os_str().to_owned();
         temp.push(".part");
         let temp = PathBuf::from(temp);
-        let outcome = self.export_to(&temp, game, scan, chosen, guard).and_then(|n| fs::rename(&temp, target).map(|()| n));
+        let outcome = self.export_to(&temp, game, scan, chosen, guard).and_then(|n| {
+            // People delete the originals once they have this file, so make sure that it can be read back.
+            check_pack(&temp).map_err(|e| io::Error::other(format!("the file couldn't be read back: {e}")))?;
+            patiently(|| fs::rename(&temp, target)).map(|()| n)
+        });
         outcome.map_err(|e| {
             let _ = fs::remove_file(&temp);
             Trouble::unchanged(format!("The saves couldn't be exported. If the game is open, close it and try again. ({e})"))
@@ -129,8 +133,14 @@ impl SavePack<'_> {
                 other => other?,
             };
             zip.start_file(entry_name(&f.path), options.large_file(f.size > u32::MAX as u64 / 2))?;
-            let modified = from.metadata()?.modified()?;
+            let before = from.metadata()?;
+            let modified = before.modified()?;
             let (sha256, size) = file_ops::copy_hashed(&mut from, &mut zip, u64::MAX)?;
+            // A save that was being written would be half old and half new in the file.
+            let after = fs::metadata(&f.full)?;
+            if (size, modified) != (before.len(), after.modified()?) || after.len() != size {
+                return Err(io::Error::other(format!("\"{}\" changed while it was being copied", f.path.name())));
+            }
             info.files.push(SavedFile { path: f.path.clone(), size, sha256, modified_utc: modified.into(), attributes: Marks::default() });
         }
         for path in chosen.iter().filter_map(|g| g.registry.as_ref()) {
@@ -274,6 +284,18 @@ impl SavePack<'_> {
     }
 }
 
+/// Reads a finished file from start to end, the way an import would.
+fn check_pack(file: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let mut zip = ZipArchive::new(BufReader::new(File::open(file)?))?;
+    for f in read_info(&mut zip)?.files {
+        let (sha, size) = file_ops::copy_hashed(&mut zip.by_name(&entry_name(&f.path))?, &mut io::sink(), f.size)?;
+        if sha != f.sha256 || size != f.size {
+            return Err(format!("\"{}\" didn't come out the same", f.path.name()).into());
+        }
+    }
+    Ok(())
+}
+
 fn read_info(zip: &mut ZipArchive<BufReader<File>>) -> Result<PackInfo, Box<dyn std::error::Error>> {
     let Ok(mut entry) = zip.by_name(INFO) else { return Err("it wasn't made by Game Manager".into()) };
     let mut text = vec![];
@@ -328,6 +350,21 @@ fn to_this_account(template: &Template, path: &DataPath, roots: &Roots) -> Optio
         .filter(|p| template.user_id_step(p, roots) == Some(at))
         .collect();
     if mine.len() == 1 { mine.pop() } else { None }
+}
+
+/// Where an exported file goes for the name that was picked. The system's dialog asks before it replaces a file, but only
+/// about the name it saw, so one that gets its ending here never lands on another file.
+pub fn export_target(picked: &Path) -> PathBuf {
+    if picked.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
+        return picked.to_path_buf();
+    }
+    let name = picked.file_name().unwrap_or_default().to_string_lossy();
+    let free = |p: &PathBuf| fs::symlink_metadata(p).is_err();
+    let first = picked.with_file_name(format!("{name}.zip"));
+    if free(&first) {
+        return first;
+    }
+    (2..).map(|i| picked.with_file_name(format!("{name} ({i}).zip"))).find(free).unwrap_or(first)
 }
 
 /// A sensible name for the exported file.

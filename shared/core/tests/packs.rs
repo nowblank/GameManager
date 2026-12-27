@@ -6,7 +6,7 @@ use gm_core::changer::Trouble;
 use gm_core::file_ops::{Marks, copy_hashed};
 use gm_core::folders::{Anchor, DataPath};
 use gm_core::registry::{RegKey, RegKind, RegValue, Registry};
-use gm_core::save_pack::{PackInfo, Preview, SavePack};
+use gm_core::save_pack::{PackInfo, Preview, SavePack, export_target};
 use gm_core::scan::Group;
 use gm_testing::{World, data, l, link};
 use std::fs::{self, File};
@@ -291,6 +291,20 @@ fn a_damaged_save_inside_is_refused() {
     }
     new.finish().unwrap();
     assert!(open(&w, &bad).unwrap_err().text.contains("damaged"));
+}
+
+#[test]
+fn an_exported_file_never_lands_on_another_one_unasked() {
+    let w = World::windows();
+    let dir = w.dir("D/Exports");
+    let target = |name: &str| export_target(&dir.join(name)).file_name().unwrap().to_str().unwrap().to_owned();
+    assert_eq!(target("farm.zip"), "farm.zip");
+    assert_eq!(target("farm"), "farm.zip");
+    assert_eq!(target("Farm v1.2"), "Farm v1.2.zip");
+    fs::write(dir.join("farm.zip"), "older saves").unwrap();
+    assert_eq!(target("farm"), "farm (2).zip");
+    // This name was in the dialog, which has asked about it.
+    assert_eq!(target("farm.zip"), "farm.zip");
 }
 
 #[test]

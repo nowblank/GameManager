@@ -105,6 +105,13 @@ fn write_key(target: &Key, key: &RegKey) -> io::Result<()> {
     Ok(())
 }
 
+fn peek_at(key: &Key) -> Peek {
+    Peek {
+        values: key.enum_values().flatten().filter_map(|(name, raw)| Some((name.to_lowercase(), to_text(&raw)?.1))).collect(),
+        keys: key.enum_keys().flatten().collect(),
+    }
+}
+
 impl Registry for WindowsRegistry {
     fn read(&self, path: &str) -> io::Result<Option<RegKey>> {
         let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
@@ -112,11 +119,12 @@ impl Registry for WindowsRegistry {
     }
 
     fn peek(&self, path: &str) -> Option<Peek> {
-        let key = open(path).ok()??;
-        Some(Peek {
-            values: key.enum_values().flatten().filter_map(|(name, raw)| Some((name.to_lowercase(), to_text(&raw)?.1))).collect(),
-            keys: key.enum_keys().flatten().collect(),
-        })
+        Some(peek_at(&open(path).ok()??))
+    }
+
+    fn children(&self, path: &str) -> Vec<(String, Peek)> {
+        let Ok(Some(key)) = open(path) else { return vec![] };
+        key.enum_keys().flatten().filter_map(|name| Some((peek_at(&key.open_subkey_with_flags(&name, KEY_READ).ok()?), name))).map(|(p, n)| (n, p)).collect()
     }
 
     fn write(&self, path: &str, key: &RegKey) -> io::Result<()> {
@@ -161,6 +169,8 @@ mod tests {
         let saved = r.read(&path).unwrap().unwrap();
         let text = saved.values.iter().find(|v| v.name == "expand").unwrap();
         assert_eq!((text.kind, text.data.as_str()), (RegKind::ExpandString, "%PATH%"));
+        let inside = r.children(&path);
+        assert_eq!((inside.len(), inside[0].0.as_str(), inside[0].1.values["x"].as_str()), (1, "Inner/With slash", "1"));
         assert_eq!(r.value(&path, "NUMBER").as_deref(), Some("4294967295"));
 
         r.delete_tree(&path).unwrap();

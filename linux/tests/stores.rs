@@ -7,7 +7,7 @@ use gm_core::folders::Anchor;
 use gm_core::scan::Scanner;
 use gm_core::stores::Game;
 use gm_linux::{Look, folders};
-use gm_testing::{World, data, l};
+use gm_testing::{World, data, itch_note, l};
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -64,6 +64,8 @@ fn finds_games_from_every_store() {
     fs::create_dir_all(home.join("GOG Games/Gog Farm/game")).unwrap();
     fs::create_dir_all(home.join("GOG Games/not a game")).unwrap();
 
+    itch_note(&home.join(".config/itch/apps/itch-farm"), 77, "Itch Farm", "game");
+
     let heroic = home.join(".config/heroic");
     write(&heroic.join("legendaryConfig/legendary/installed.json"), &format!(r#"{{"Fern":{{"title":"Heroic Farm","platform":"Windows","install_path":{}}}}}"#, j(&w.dir("games/Heroic"))));
     let prefix = home.join("Games/Heroic/Prefixes/default/Heroic Farm");
@@ -86,6 +88,7 @@ fn finds_games_from_every_store() {
             "Epic:Fern=Heroic Farm [Epic Games, through Heroic]",
             "Epic:abc=Epic Farm [Epic Games]",
             "Gog:1207658924=Gog Farm [GOG]",
+            "Itch:77=Itch Farm [itch.io]",
             "Other:lutris-blizz-farm-1700000000=Blizz Farm [Lutris]",
             "Other:lutris-native-farm-1700000001=native farm [Lutris]",
             "Steam:100=Space Farm [Steam]",

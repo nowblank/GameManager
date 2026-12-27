@@ -5,6 +5,8 @@ use crate::names;
 use crate::stores::{Game, Store};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
+use std::sync::LazyLock;
+use regex::{Regex, RegexBuilder};
 use unicode_normalization::UnicodeNormalization;
 
 /// When a location applies. An empty field means "any".
@@ -124,6 +126,23 @@ fn without_year(name: &str) -> Option<&str> {
     (year.len() == 4 && year.bytes().all(|b| b.is_ascii_digit()) && (year.starts_with("19") || year.starts_with("20"))).then_some(plain)
 }
 
+/// What stores add to a title for the same game with more in the box. "Remastered", "Definitive Edition" and the like
+/// aren't in here, because those are often a game of their own, with folders of their own.
+static SAME_GAME: LazyLock<Regex> = LazyLock::new(|| {
+    let box_of = r"((super|digital|gold|standard|premium|deluxe|ultimate|complete|launch|day one|game of the year|goty)\s+)+edition|goty|game of the year";
+    RegexBuilder::new(&format!(r"[\s:(\[–—-]+({box_of}|(for )?windows( 1[01])?( edition)?|pc)[)\]]?\s*$")).case_insensitive(true).build().expect("a fixed pattern")
+});
+
+/// The title without what the store added, or `None` when there is nothing to take off.
+fn without_edition(name: &str) -> Option<String> {
+    let clean: String = name.chars().filter(|c| !matches!(c, '™' | '®' | '©')).collect();
+    let mut short = clean.trim();
+    while let Some(m) = SAME_GAME.find(short) {
+        short = &short[..m.start()];
+    }
+    (short.len() < clean.trim().len() && !normalize(short).is_empty()).then(|| short.to_owned())
+}
+
 /// Letters and digits only, so that "SPACE FARM™" and "Space Farm" are the same.
 pub fn normalize(name: &str) -> String {
     name.chars()
@@ -210,8 +229,9 @@ impl Catalog {
         if let Some(list) = self.by_name.get(&normalize(&game.name)) {
             return only(list);
         }
-        let folder = game.install.as_ref()?.file_name()?.to_string_lossy();
-        self.by_folder.get(&normalize(folder.strip_suffix(".app").unwrap_or(&folder))).and_then(only)
+        let folder = game.install.as_ref().and_then(|i| i.file_name()).map(|f| f.to_string_lossy()).unwrap_or_default();
+        let by_folder = self.by_folder.get(&normalize(folder.strip_suffix(".app").unwrap_or(&folder))).and_then(only);
+        by_folder.or_else(|| self.by_name.get(&normalize(&without_edition(&game.name)?)).and_then(only))
     }
 
     pub fn search(&self, text: &str, limit: usize) -> Vec<&GameData> {

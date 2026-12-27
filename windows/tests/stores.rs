@@ -1,7 +1,8 @@
 //! Finds made-up games of every store on a made-up PC.
 
 use gm_core::folders::Anchor;
-use gm_testing::World;
+use gm_core::registry::{RegKey, RegKind, RegValue, Registry};
+use gm_testing::{World, itch_note};
 use gm_windows::Look;
 use std::fs;
 
@@ -41,6 +42,17 @@ fn finds_games_from_every_store() {
     let rock = r#""C:\Program Files\Rockstar Games\Launcher\Launcher.exe" -enableFullMode -uninstall=rockfarm"#;
     set(format!("{un}/{{R-1}}"), &[("DisplayName", "Rock Farm"), ("InstallLocation", &dir("D/RockFarm")), ("UninstallString", rock)]);
     set(format!("{un}/{{R-2}}"), &[("DisplayName", "Rockstar Games Launcher"), ("InstallLocation", &dir("D/Rock")), ("UninstallString", rock)]);
+    let amazon = r#""C:\Users\Me\AppData\Local\Amazon Games\App\Amazon Game Remover.exe" -m Game -p amzn1.adg.product.ab-12"#;
+    // This key really has a slash in its name.
+    let values = [("DisplayName", "Prime Farm"), ("InstallLocation", &dir("D/PrimeFarm")), ("UninstallString", amazon)];
+    let values = values.map(|(n, d)| RegValue { name: n.into(), kind: RegKind::String, data: d.into() }).into();
+    w.registry.write(&un, &RegKey { name: String::new(), values: vec![], keys: vec![RegKey { name: "AmazonGames/Prime Farm".into(), values, keys: vec![] }] }).unwrap();
+    let riot = r#""C:\Riot Games\Riot Client\RiotClientServices.exe" --uninstall-product=riot_farm --uninstall-patchline=live"#;
+    set(format!("{un}/Riot Game riot_farm.live"), &[("DisplayName", "Riot Farm"), ("InstallLocation", &dir("D/RiotFarm")), ("UninstallString", riot)]);
+    set(format!("{un}/Riot Game Riot_Client."), &[("DisplayName", "Riot Client"), ("InstallLocation", &dir("D/Riot")), ("UninstallString", &riot.replace("riot_farm", "Riot_Client"))]);
+    itch_note(&w.path(Anchor::Roaming, "itch/apps/itch-farm"), 77, "Itch Farm", "game");
+    itch_note(&w.path(Anchor::Roaming, "itch/apps/farm-music"), 78, "Farm Music", "soundtrack");
+
     set(format!("{un}/WordThing"), &[("DisplayName", "Not a game"), ("InstallLocation", &dir("D/Word"))]);
 
     let content = w.dir("D/MyXbox/Xbox Farm/Content");
@@ -61,8 +73,8 @@ fn finds_games_from_every_store() {
     assert_eq!(
         list,
         [
-            "BattleNet:farm_1=Blizz Farm", "Ea:Old Farm=Old EA Farm", "Ea:{EA-1}=EA Farm", "Epic:Fern=Epic Farm", "Epic:abc=NewEpicFarm",
-            "Gog:11=Gog Farm", "Rockstar:rockfarm=Rock Farm", "Steam:100=Space Farm", "Ubisoft:33=Ubi Farm", "Ubisoft:34=Ubi Moon",
+            "Amazon:amzn1.adg.product.ab-12=Prime Farm", "BattleNet:farm_1=Blizz Farm", "Ea:Old Farm=Old EA Farm", "Ea:{EA-1}=EA Farm", "Epic:Fern=Epic Farm", "Epic:abc=NewEpicFarm",
+            "Gog:11=Gog Farm", "Itch:77=Itch Farm", "Riot:riot_farm=Riot Farm", "Rockstar:rockfarm=Rock Farm", "Steam:100=Space Farm", "Ubisoft:33=Ubi Farm", "Ubisoft:34=Ubi Moon",
             "Xbox:Maker.Odd=Odd", "Xbox:Maker.XboxFarm=Xbox Farm & Co", "Xbox:Second=Second",
         ]
     );

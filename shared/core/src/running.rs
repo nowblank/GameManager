@@ -59,6 +59,8 @@ fn last_step(text: &str) -> &str {
 
 fn find_in(programs: &[Program], game: &Game) -> io::Result<Option<String>> {
     let Some(dir) = game.install.as_deref() else { return Ok(None) };
+    // A game folder can be a link to another drive, while the system names the real place of a running program.
+    let real = names::real_path(dir).filter(|r| !names::same_path(r, dir, true));
     // What Windows programs the game has, looked up only when needed.
     let mut own: Option<HashSet<String>> = None;
     let mut is_own = |name: &str| {
@@ -69,7 +71,7 @@ fn find_in(programs: &[Program], game: &Game) -> io::Result<Option<String>> {
     };
     for p in programs {
         if let Some(path) = &p.path
-            && names::is_inside(path, dir, true)
+            && [Some(dir), real.as_deref()].into_iter().flatten().any(|d| names::is_inside(path, d, true))
         {
             return Ok(Some(path.file_name().unwrap_or_default().to_string_lossy().into_owned()));
         }

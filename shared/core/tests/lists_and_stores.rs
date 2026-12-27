@@ -78,6 +78,13 @@ fn reads_the_location_list() {
     assert_eq!(find(Store::Other, "x", "Unknown", Some("/Applications/SpaceFarm.app")), farm(MatchKind::ByName));
     assert_eq!(find(Store::Epic, "x", "Prey", None), None); // Two games share the title, so it isn't guessed.
     assert_eq!(find(Store::Epic, "x", "Prey (2017)", None).unwrap().0, "Prey (2017)");
+    // What a store adds for a bigger box is taken off, but a remake can be a game of its own.
+    for same in ["Space Farm™ Digital Deluxe Edition", "Space Farm - Game of the Year Edition", "Space Farm (Windows)", "Space Farm: Ultimate Edition for Windows 10", "SPACE FARM GOTY"] {
+        assert_eq!(find(Store::Xbox, "x", same, None), farm(MatchKind::ByName), "{same}");
+    }
+    for other in ["Space Farm Remastered", "Space Farm: Definitive Edition", "Space Farm 2", "Prey Deluxe Edition", "Deluxe Edition", "Edition"] {
+        assert_eq!(find(Store::Xbox, "x", other, None), None, "{other}");
+    }
     assert_eq!(c.search("ace far", 40).iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["Space Farm"]);
     assert_eq!(c.by_exact_name("Prey (2006)").unwrap().wiki_url(), "https://www.pcgamingwiki.com/wiki/Prey_%282006%29");
 }

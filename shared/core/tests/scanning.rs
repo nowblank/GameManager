@@ -50,7 +50,7 @@ fn both_or_no_label_is_never_plain_settings() {
 #[test]
 fn a_settings_folder_with_something_named_like_a_save_keeps_it() {
     let w = World::windows();
-    let kept = ["SaveGames/world1.bin", "data/slot 3/x.bin", "hero.sav", "Autosave_2.dat", "CHECKPOINT/x"].map(|r| w.file(Anchor::Local, &format!("Space Farm/{r}"), "x"));
+    let kept = ["SaveGames/world1.bin", "data/slot 3/x.bin", "hero.sav", "Autosave_2.dat", "CHECKPOINT/x", "PlayerData.json", "Worlds/a.bin", "quest progress.dat", "slotless.es3"].map(|r| w.file(Anchor::Local, &format!("Space Farm/{r}"), "x"));
     let ini = w.file(Anchor::Local, "Space Farm/Saved/Config/Engine.ini", "x");
     let s = w.scan(&data(&[l("<winLocalAppData>/Space Farm", "settings")]));
     for f in kept {

@@ -5,6 +5,7 @@ use crate::folders::{Anchor, Roots};
 use crate::names;
 use std::path::{Path, PathBuf};
 
+#[derive(Clone)]
 pub struct Guard {
     pub roots: Roots,
     /// Places that belong to other games or to this app. Nothing inside them may be touched either.
@@ -16,7 +17,7 @@ pub struct Guard {
     pub real: Real,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Real {
     main: Vec<PathBuf>,
     off_limits: Vec<PathBuf>,
@@ -184,6 +185,13 @@ impl Guard {
     pub fn new(roots: Roots, off_limits: Vec<PathBuf>, added: Vec<PathBuf>) -> Guard {
         let real = Real { main: real_ones(main_folders(&roots)), off_limits: real_ones(off_limits.iter()) };
         Guard { roots, off_limits, added, real }
+    }
+
+    /// The same guard for a backup, which knows by itself which added places it is from.
+    pub fn with_picked(&self, picked: &[PathBuf]) -> Guard {
+        let mut out = self.clone();
+        out.added.extend(picked.iter().cloned());
+        out
     }
 
     /// Returns `None` when the path may be used, or a plain reason why it may not.

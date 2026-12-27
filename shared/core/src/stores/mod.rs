@@ -3,6 +3,7 @@
 pub mod epic;
 pub mod gog;
 pub mod heroic;
+pub mod itch;
 pub mod steam;
 pub mod vdf;
 
@@ -23,6 +24,8 @@ pub enum Store {
     Rockstar,
     Xbox,
     Amazon,
+    Itch,
+    Riot,
     /// The Mac App Store.
     AppStore,
     /// Added by hand, or by a launcher that doesn't say where the game came from.
@@ -41,6 +44,8 @@ impl Store {
             Store::Rockstar => "Rockstar",
             Store::Xbox => "Xbox",
             Store::Amazon => "Amazon Games",
+            Store::Itch => "itch.io",
+            Store::Riot => "Riot Games",
             Store::AppStore => "App Store",
             Store::Other => "Added by you",
         }
@@ -67,7 +72,7 @@ impl Store {
             Store::Amazon => matches!(name, "prime" | "amazon"),
             // It could be any of them, except the Xbox app's own layout.
             Store::Other => name != "microsoft",
-            Store::BattleNet | Store::Rockstar | Store::AppStore => false,
+            Store::BattleNet | Store::Rockstar | Store::AppStore | Store::Itch | Store::Riot => false,
         }
     }
 }

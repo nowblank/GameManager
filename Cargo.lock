@@ -1528,6 +1528,7 @@ dependencies = [
 name = "gm-testing"
 version = "0.3.0"
 dependencies = [
+ "flate2",
  "gm-core",
  "tempfile",
 ]

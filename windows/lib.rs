@@ -1,14 +1,17 @@
 //! Game Manager for Windows: where Windows keeps things, and how to find the games of each store.
 
+pub mod amazon;
 pub mod battlenet;
 pub mod ea;
 pub mod epic;
 #[cfg(windows)]
 pub mod folders;
 pub mod gog;
+pub mod itch;
 pub mod programs;
 #[cfg(windows)]
 pub mod registry;
+pub mod riot;
 pub mod rockstar;
 pub mod steam;
 pub mod ubisoft;
@@ -54,6 +57,9 @@ impl Look<'_> {
         found.add("Battle.net", Ok(battlenet::find(&programs)));
         found.add("Rockstar", Ok(rockstar::find(&programs)));
         found.add("Xbox", Ok(xbox::find(self)));
+        found.add("Amazon Games", Ok(amazon::find(&programs)));
+        found.add("Riot Games", Ok(riot::find(&programs)));
+        found.add("itch.io", Ok(itch::find(self)));
         Installed { found: found.without_repeats(), steam }
     }
 }

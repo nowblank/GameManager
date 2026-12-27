@@ -54,7 +54,7 @@ impl World {
         let install = made(steam.join("steamapps").join("common").join("Space Farm"));
         let app = made(folders.get(Anchor::Local).or(folders.get(Anchor::UserLibrary)).or(folders.get(Anchor::UserData)).unwrap().join("GameManager"));
         World {
-            backups: BackupStore { folder: app.join("Backups") },
+            backups: BackupStore::new(app.join("Backups")),
             game: Game { steam: Some(steam.clone()), ..Game::new(Store::Steam, "100", "Space Farm", Some(install)) },
             registry: MemoryRegistry::default(),
             ops: FaultyOps::default(),
@@ -252,6 +252,15 @@ pub fn data(files: &[Location]) -> GameData {
 
 pub fn kind_of(scan: &Scan, file: &Path) -> Option<Kind> {
     scan.groups.iter().find(|g| g.files.iter().any(|f| f.full == file)).map(|g| g.kind)
+}
+
+/// Leaves the note that the itch app leaves inside a game it installed.
+pub fn itch_note(game: &Path, id: u32, title: &str, kind: &str) {
+    let file = made(game.join(".itch")).join("receipt.json.gz");
+    let mut gz = flate2::write::GzEncoder::new(fs::File::create(file).unwrap(), flate2::Compression::fast());
+    let text = format!(r#"{{"game":{{"id":{id},"title":"{title}","classification":"{kind}"}},"files":["farm.exe"]}}"#);
+    io::Write::write_all(&mut gz, text.as_bytes()).unwrap();
+    gz.finish().unwrap();
 }
 
 /// Makes a link to a folder. Windows only allows junctions without special rights, and those matter just as much here.

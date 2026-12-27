@@ -9,6 +9,7 @@ pub mod epic;
 pub mod folders;
 pub mod gog;
 pub mod heroic;
+pub mod itch;
 pub mod steam;
 
 use gm_core::folders::{Anchor, Folders};
@@ -50,6 +51,7 @@ impl Look<'_> {
         found.add("Epic Games", epic::find(self));
         found.add("GOG", Ok(gog::find(self)));
         found.add("Battle.net", Ok(battlenet::find(self)));
+        found.add("itch.io", Ok(itch::find(self)));
         found.add("Heroic", Ok(heroic::find(self)));
         found.add("App Store", Ok(app_store::find(self)));
         Installed { found: found.without_repeats(), steam }

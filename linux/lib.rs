@@ -6,6 +6,7 @@ pub mod epic;
 pub mod folders;
 pub mod gog;
 pub mod heroic;
+pub mod itch;
 pub mod lutris;
 pub mod steam;
 
@@ -48,6 +49,7 @@ impl Look<'_> {
         }
         found.add("Epic Games", epic::find(self));
         found.add("GOG", Ok(gog::find(self)));
+        found.add("itch.io", Ok(itch::find(self)));
         found.add("Heroic", Ok(heroic::find(self)));
         found.add("Lutris", Ok(lutris::find(self)));
         Installed { found: found.without_repeats(), steam: steams.into_iter().next().map(|s| s.0) }

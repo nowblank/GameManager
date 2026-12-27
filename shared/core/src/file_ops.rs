@@ -118,6 +118,19 @@ fn allow_change(path: &Path) {
     let _ = path;
 }
 
+/// Virus scanners and search programs open every new file for a moment, and Windows then refuses to move or delete it.
+/// That is over quickly, so this tries again for about a second.
+pub fn patiently<T>(mut step: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    for pause in [10, 30, 60, 120, 250, 500] {
+        match step() {
+            // Access denied, in use by another program, and partly locked.
+            Err(e) if cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33)) => std::thread::sleep(std::time::Duration::from_millis(pause)),
+            done => return done,
+        }
+    }
+    step()
+}
+
 pub fn hash(path: &Path) -> io::Result<String> {
     let mut f = File::open(path)?;
     copy_hashed(&mut f, &mut io::sink(), u64::MAX).map(|(h, _)| h)
@@ -172,13 +185,13 @@ pub trait FileOps: Send + Sync {
 
     fn delete(&self, path: &Path) -> io::Result<()> {
         allow_change(path);
-        fs::remove_file(path)
+        patiently(|| fs::remove_file(path))
     }
 
     /// Puts a finished file in place in one step, so a power cut never leaves half a file there.
     fn move_into(&self, temp: &Path, target: &Path) -> io::Result<()> {
         allow_change(target);
-        fs::rename(temp, target)
+        patiently(|| fs::rename(temp, target))
     }
 
     fn free_space(&self, folder: &Path) -> u64 {
