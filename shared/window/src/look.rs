@@ -70,6 +70,24 @@ static DARK: Colors = Colors {
     shade: Color32::from_rgba_premultiplied(0, 0, 0, 166),
 };
 
+/// The squares in the list of games: a fill and the letter on it, for the light and the dark theme.
+const TILES: [[(u32, u32); 2]; 7] = [
+    [(0x2F6B4F, 0xFFFFFF), (0x78C29B, 0x0D1A13)],
+    [(0x2F5F7A, 0xFFFFFF), (0x86BBD6, 0x0B1820)],
+    [(0x6A4C80, 0xFFFFFF), (0xBFA2D6, 0x180F20)],
+    [(0x8A4B32, 0xFFFFFF), (0xDDA088, 0x210F08)],
+    [(0x6B6424, 0xFFFFFF), (0xC9C07A, 0x1A1806)],
+    [(0x8A3F5C, 0xFFFFFF), (0xDE9BB4, 0x220C15)],
+    [(0x3F4F8A, 0xFFFFFF), (0xA0AEE0, 0x0E1224)],
+];
+
+/// The same game always gets the same colour.
+pub fn tile(name: &str, dark: bool) -> (Color32, Color32) {
+    let sum = name.bytes().fold(7u32, |n, b| n.wrapping_mul(31).wrapping_add(b.into()));
+    let (fill, ink) = TILES[sum as usize % TILES.len()][usize::from(dark)];
+    (c(fill), c(ink))
+}
+
 pub fn colors(ui: &Ui) -> &'static Colors {
     of(ui.visuals().dark_mode)
 }

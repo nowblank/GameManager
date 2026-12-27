@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, Theme, accesskit::Role};
 use egui_kittest::{Harness, kittest::NodeT, kittest::Queryable};
-use gm_core::backup::State;
+use gm_core::backup::{Reason, State};
 use gm_core::folders::Anchor;
 use gm_core::list_store::{Answer, ListStore, Web};
 use gm_core::pc::{Installed, Pc};
@@ -11,8 +11,8 @@ use gm_core::running::Program;
 use gm_core::stores::{Found, Game, Store};
 use gm_testing::{FaultyOps, World};
 use gm_window::App;
-use gm_window::app::{Dialog, Press};
-use gm_window::settings::Settings;
+use gm_window::app::{Dialog, Press, Show};
+use gm_window::settings::{Colours, Settings};
 use gm_window::shell::{Pick, Shell, Waiting};
 use std::fs;
 use std::io;
@@ -601,6 +601,143 @@ fn a_crash_inside_never_leaves_the_window_stuck() {
     s.settle();
     assert!(s.app().is_idle() && s.app().problem.as_ref().unwrap().contains("unexpected"));
     s.press("Reset settings");
+}
+
+#[test]
+fn newcomers_get_a_few_words_once() {
+    let t = Test::full();
+    let mut s = t.open(Theme::Light);
+    assert!(s.shows("New here?"));
+    s.press("Got it");
+    assert!(!s.shows("New here?"));
+    drop(s);
+    assert!(!t.open(Theme::Light).shows("New here?"));
+}
+
+#[test]
+fn the_keyboard_walks_through_the_list_and_the_app_opens_where_it_was() {
+    let t = Test::full();
+    let mut s = t.open(Theme::Light);
+    let now = |s: &Screen| s.app().current().unwrap().game.name.clone();
+    let key = |s: &mut Screen, k: egui::Key| {
+        s.0.key_press(k);
+        s.settle();
+    };
+    assert_eq!(now(&s), "Harbor Lights");
+    key(&mut s, egui::Key::ArrowUp);
+    assert_eq!(now(&s), "Harbor Lights");
+    key(&mut s, egui::Key::ArrowDown);
+    key(&mut s, egui::Key::ArrowDown);
+    assert_eq!(now(&s), "Space Farm");
+    // Also from the search box, and only through what it shows.
+    s.0.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    s.0.run_steps(2);
+    s.0.event(egui::Event::Text("RAIL-yard".into()));
+    s.settle();
+    assert!(!s.shows("Harbor Lights"));
+    key(&mut s, egui::Key::ArrowDown);
+    assert_eq!(now(&s), "Tiny Rail Yard");
+    key(&mut s, egui::Key::Escape);
+    assert!(s.app().filter.is_empty() && s.shows("Harbor Lights"));
+    // A dialog keeps the keys to itself.
+    s.press("Options");
+    key(&mut s, egui::Key::ArrowUp);
+    assert_eq!(now(&s), "Tiny Rail Yard");
+    key(&mut s, egui::Key::Escape);
+    s.0.state_mut().note_closing(None);
+    drop(s);
+    assert_eq!(now(&t.open(Theme::Light)), "Tiny Rail Yard");
+}
+
+#[test]
+fn the_list_can_show_one_store_or_only_games_with_backups() {
+    let t = Test::full();
+    let mut s = t.open(Theme::Light);
+    s.0.get_by_role_and_label(Role::ComboBox, "Which games to show").click();
+    s.settle();
+    s.picture("show");
+    s.0.get_by_label("Steam (1)").click();
+    s.settle();
+    assert!(s.shows("Space Farm") && !s.shows("Moon Farm"));
+    s.press("Space Farm");
+    s.press("Reset settings");
+    s.press("Reset settings");
+    s.0.state_mut().show = Show::WithBackups;
+    s.settle();
+    assert!(s.shows("Steam · 1 backup") && !s.shows("Moon Farm"));
+    // When the last backup goes, the list shows everything again.
+    s.press("Delete");
+    s.press("Delete backup");
+    assert!(s.shows("Moon Farm"));
+}
+
+#[test]
+fn the_options_are_kept() {
+    let t = Test::full();
+    let mut s = t.open(Theme::Light);
+    s.press("Options");
+    s.picture("options");
+    s.0.get_by_label("Dark").click();
+    s.settle();
+    s.press("Larger");
+    s.press("Larger");
+    s.press("Close");
+    assert!(s.0.ctx.global_style().visuals.dark_mode);
+    s.picture("larger");
+    // Everything stays in reach with the largest text in the smallest window.
+    s.0.state_mut().press(Press::Zoom(1.6));
+    s.settle();
+    s.0.set_size(egui::vec2(820.0 / 1.6, 560.0 / 1.6));
+    s.0.state_mut().press(Press::Select("Steam:100".into()));
+    s.settle();
+    s.0.state_mut().press(Press::Options);
+    s.settle();
+    s.picture("small-options");
+    s.press("Close");
+    s.0.state_mut().press(Press::Clear(Reason::ClearEverything));
+    s.settle();
+    s.picture("small-review");
+    s.press("Cancel");
+    s.picture("small");
+    s.0.state_mut().press(Press::Zoom(1.2));
+    s.settle();
+    let kept = Settings::load(&t.w.app);
+    assert_eq!((kept.colours, kept.zoom), (Some(Colours::Dark), Some(1.2)));
+    drop(s);
+    let s = t.open(Theme::Light);
+    assert!((s.0.ctx.zoom_factor() - 1.2).abs() < 0.001);
+}
+
+/// The app forgot the folder, and the backup still knows it.
+#[test]
+fn a_backup_of_an_added_folder_outlives_damaged_settings() {
+    let t = Test::full();
+    let data = t.w.dir("D/Loose/farm data");
+    fs::write(data.join("table.ini"), "lights=on").unwrap();
+    let before = t.snapshot();
+    let mut s = t.open(Theme::Light);
+    s.press("Space Farm");
+    *t.shell.pick.lock().unwrap() = Some(data.clone());
+    s.press("Add folder");
+    s.0.get_by_label("Settings").click();
+    s.settle();
+    s.press("Add");
+    s.press("Reset settings");
+    s.press("Reset settings");
+    assert!(!data.join("table.ini").exists());
+    drop(s);
+    for name in ["settings.json", "settings.json.old"] {
+        fs::write(t.w.app.join(name), "{").unwrap();
+    }
+    let mut s = t.open(Theme::Light);
+    assert!(s.shows("settings were damaged"));
+    assert_eq!(fs::read_to_string(t.w.app.join("settings-damaged.json")).unwrap(), "{");
+    s.press("Space Farm");
+    s.press("Restore");
+    assert!(s.review().warnings.iter().any(|w| w.contains("farm data") && w.contains("added by hand")), "{:?}", s.review().warnings);
+    s.press("Restore");
+    assert!(!s.result().1, "{}", s.result().0);
+    assert_eq!(t.snapshot(), before);
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! What the window knows, and everything its buttons do. Slow work happens on other threads.
 
 use crate::review::{Line, Review};
-use crate::settings::{AddedGame, Settings};
+use crate::settings::{AddedGame, Colours, Settings, Shape};
 use crate::shell::{Pick, Shell};
 use crate::words;
 use eframe::egui;
@@ -17,7 +17,7 @@ use gm_core::practice;
 use gm_core::save_pack::{self, Preview};
 use gm_core::scan::{Group, Kind, Scan, Scanner};
 use gm_core::stores::{Game, Store};
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -59,6 +59,8 @@ pub struct Entry {
     pub backups: Vec<Backup>,
     /// The user added a place to it.
     pub has_added: bool,
+    /// Counts the looks at this game, so that a slow one can't put old news over the newest.
+    turn: u64,
 }
 
 impl Entry {
@@ -129,6 +131,28 @@ pub struct NameForm {
     pub name: String,
 }
 
+/// Which games the list on the left shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Show {
+    All,
+    From(Store),
+    WithBackups,
+    NoFolders,
+    NotInstalled,
+}
+
+impl Show {
+    pub fn takes(self, e: &Entry) -> bool {
+        match self {
+            Show::All => true,
+            Show::From(store) => e.installed && e.game.store == store,
+            Show::WithBackups => !e.backups.is_empty(),
+            Show::NoFolders => !e.has_places(),
+            Show::NotInstalled => !e.installed,
+        }
+    }
+}
+
 pub enum Dialog {
     Place(PlaceForm),
     Name(NameForm),
@@ -136,6 +160,7 @@ pub enum Dialog {
     Which(Which),
     /// Who made the parts and the list.
     Credits,
+    Options,
 }
 
 /// What a button press asks for. The window is drawn first, and then this is done.
@@ -149,6 +174,11 @@ pub enum Press {
     BackupsFolder,
     UpdateList,
     Credits,
+    Options,
+    Colours(Option<Colours>),
+    /// How large everything is drawn, where 1 is the usual size.
+    Zoom(f32),
+    Welcomed,
     CloseProblem,
     CloseResult,
     ChangeMatch,
@@ -193,6 +223,13 @@ pub struct App {
     pub entries: Vec<Entry>,
     pub selected: Option<String>,
     pub filter: String,
+    pub show: Show,
+    /// The page has to show its top, where a new message is.
+    pub to_top: bool,
+    /// The list has to scroll to the selected game.
+    pub find_row: bool,
+    /// A game in the list has the keyboard.
+    pub in_rows: bool,
     pub busy: Option<(String, Instant)>,
     pub dialog: Option<Dialog>,
     /// One of the system's own dialogs is open.
@@ -202,6 +239,18 @@ pub struct App {
     pub looking: bool,
     pub problem: Option<String>,
     pub has_practice: bool,
+}
+
+const LIST_PROBLEM: &str = "The location list couldn't be downloaded";
+const STORE_PROBLEM: &str = "Some games may be missing";
+pub const ZOOM: std::ops::RangeInclusive<f32> = 0.8..=1.6;
+
+fn set_colours(ctx: &egui::Context, colours: Option<Colours>) {
+    match colours {
+        Some(Colours::Light) => ctx.set_theme(egui::Theme::Light),
+        Some(Colours::Dark) => ctx.set_theme(egui::Theme::Dark),
+        None => {}
+    }
 }
 
 const INSTALL_NOTE: &str = "This is inside the game's install folder. Some of it may have come with the game, which won't make it again. If the game breaks, use the store's Verify or Repair.";
@@ -240,8 +289,14 @@ fn why_kept(g: &Group) -> &'static str {
 impl App {
     pub fn new(pc: Pc, shell: Arc<dyn Shell>, ctx: &egui::Context) -> App {
         crate::look::set_up(ctx);
+        let (settings, problem) = Settings::open(&pc.data_dir);
+        if let Some(z) = settings.zoom.filter(|z| ZOOM.contains(z)) {
+            ctx.set_zoom_factor(z);
+        }
+        set_colours(ctx, settings.colours);
         let mut app = App {
-            settings: Settings::load(&pc.data_dir),
+            selected: settings.last.clone(),
+            settings,
             pc: Arc::new(pc),
             shell,
             ctx: ctx.clone(),
@@ -254,15 +309,18 @@ impl App {
             scanner: None,
             interrupted: VecDeque::new(),
             entries: vec![],
-            selected: None,
             filter: String::new(),
+            show: Show::All,
+            to_top: false,
+            find_row: true,
+            in_rows: false,
             busy: None,
             dialog: None,
             picking: false,
             list_status: String::new(),
             loading_list: false,
             looking: true,
-            problem: None,
+            problem,
             has_practice: false,
         };
         app.away(
@@ -371,17 +429,24 @@ impl App {
                         if let Some(f) = fresh {
                             app.fresh = Some(Arc::new(f));
                         }
-                        app.problem = None;
+                        app.settle(LIST_PROBLEM);
                         app.show_list_status();
                     }
                     Err(_) if app.catalog.is_some() => app.list_status = "Couldn't check for a newer list".into(),
                     Err(e) => {
                         app.list_status = "No location list yet".into();
-                        app.problem = Some(format!("The location list couldn't be downloaded. Check your internet connection, then press Update list. ({e})"));
+                        app.problem = Some(format!("{LIST_PROBLEM}. Check your internet connection, then press Update list. ({e})"));
                     }
                 }
             },
         );
+    }
+
+    /// Takes back a message that is no longer true. Any other message stays until it's read.
+    fn settle(&mut self, about: &str) {
+        if self.problem.as_ref().is_some_and(|p| p.starts_with(about)) {
+            self.problem = None;
+        }
     }
 
     fn look_for_games(&mut self, then: impl FnOnce(&mut App) + Send + 'static) {
@@ -394,7 +459,11 @@ impl App {
             |app, got| {
                 app.steam = got.steam;
                 app.found = got.found.games;
-                app.problem = (!got.found.problems.is_empty()).then(|| got.found.problems.join(" "));
+                if !got.found.problems.is_empty() {
+                    app.problem = Some(format!("{STORE_PROBLEM}. {}", got.found.problems.join(" ")));
+                } else {
+                    app.settle(STORE_PROBLEM);
+                }
                 app.rebuild(None, then);
             },
         );
@@ -407,6 +476,10 @@ impl App {
         let catalog = self.catalog.clone().unwrap_or_default();
         self.away(
             move |pc| {
+                // A store can sell this app too, and it must not clear its own data.
+                if let Some(me) = std::env::current_exe().ok().and_then(|p| names::real_path(&p)) {
+                    games.retain(|g| !g.install.as_ref().and_then(|d| names::real_path(d)).is_some_and(|d| names::is_inside(&me, &d, names::HOST_FOLDS)));
+                }
                 let mut folders: HashSet<String> = games.iter().filter_map(|g| g.install.as_ref()).map(|d| names::path_key(d, names::HOST_FOLDS)).collect();
                 for a in &settings.added {
                     if folders.insert(names::path_key(&a.folder, names::HOST_FOLDS)) {
@@ -420,10 +493,12 @@ impl App {
                 let installed: HashSet<String> = games.iter().map(Game::key).collect();
                 // A game that was removed can still have backups, and they shouldn't be hidden.
                 let mut keys = installed.clone();
-                for b in pc.backups.list() {
+                let mut backups: HashMap<String, Vec<Backup>> = HashMap::new();
+                for b in pc.backups.list().into_iter().filter(|b| b.state != State::Copying) {
                     if b.game_key != practice::KEY && keys.insert(b.game_key.clone()) {
                         games.push(Game::from_backup(&b));
                     }
+                    backups.entry(b.game_key.clone()).or_default().push(b);
                 }
                 let mut entries: Vec<Entry> = games
                     .iter()
@@ -431,7 +506,7 @@ impl App {
                         let key = g.key();
                         let (data, matched) = find_data(g, &key, &catalog, &settings.matches);
                         let has_added = settings.places.get(&key).is_some_and(|p| p.iter().any(|p| !p.removed));
-                        Entry { game: g.clone(), data, matched, installed: installed.contains(&key), scan: None, scanning: false, result: None, backups: vec![], has_added }
+                        Entry { game: g.clone(), data, matched, installed: installed.contains(&key), scan: None, scanning: false, result: None, backups: backups.remove(&key).unwrap_or_default(), has_added, turn: 0 }
                     })
                     .collect();
                 entries.sort_by_key(|e| names::fold(&e.game.name));
@@ -448,15 +523,31 @@ impl App {
             },
             move |app, (entries, scanner, has_practice)| {
                 app.looking = false;
+                // What is on a page stays there until the new look at it is done, so that nothing jumps.
+                let mut old: HashMap<String, Entry> = app.entries.drain(..).map(|e| (e.game.key(), e)).collect();
                 app.entries = entries;
+                for e in &mut app.entries {
+                    let Some(o) = old.remove(&e.game.key()) else { continue };
+                    (e.turn, e.result) = (o.turn, o.result);
+                    if o.data.map(|d| d.name.clone()) == e.data.as_ref().map(|d| d.name.clone()) {
+                        e.scan = o.scan;
+                    }
+                }
                 app.scanner = Some(Arc::new(scanner));
                 app.has_practice = has_practice;
+                app.find_row = select.is_some() || app.find_row;
                 let wanted = select.or(app.selected.take());
                 app.selected = wanted.filter(|k| app.entry(k).is_some()).or_else(|| Some(app.entries.first()?.game.key()));
                 app.refresh_selected();
                 then(app);
             },
         );
+    }
+
+    /// So that a game that was just added is never hidden.
+    fn show_all(&mut self) {
+        self.filter.clear();
+        self.show = Show::All;
     }
 
     pub fn entry(&self, key: &str) -> Option<&Entry> {
@@ -482,6 +573,8 @@ impl App {
         let scanner = self.scanner.clone();
         let Some(e) = self.entry_mut(&key) else { return then(self) };
         e.scanning = true;
+        e.turn += 1;
+        let turn = e.turn;
         let (game, data) = (e.game.clone(), e.scan_data());
         let wanted = key.clone();
         self.away(
@@ -491,7 +584,7 @@ impl App {
                 (scan, backups)
             },
             move |app, (scan, backups): (_, Vec<Backup>)| {
-                if let Some(e) = app.entry_mut(&key) {
+                if let Some(e) = app.entry_mut(&key).filter(|e| e.turn == turn) {
                     (e.scan, e.backups, e.scanning) = (scan, backups, false);
                 }
                 then(app);
@@ -512,6 +605,21 @@ impl App {
             Press::Select(key) => {
                 self.selected = Some(key);
                 self.refresh_selected();
+            }
+            Press::Options => self.dialog = Some(Dialog::Options),
+            Press::Colours(c) => {
+                self.settings.colours = c;
+                match c {
+                    Some(_) => set_colours(&self.ctx, c),
+                    None => self.ctx.set_theme(egui::ThemePreference::System),
+                }
+                self.save_settings();
+            }
+            // The window itself notices the new size, and keeps it.
+            Press::Zoom(z) => self.ctx.set_zoom_factor(z),
+            Press::Welcomed => {
+                self.settings.welcomed = true;
+                self.save_settings();
             }
             Press::Filter => {}
             Press::AddGame => self.pick(Pick::GameFolder, App::add_game),
@@ -563,6 +671,7 @@ impl App {
                 if matches!(&self.dialog, Some(Dialog::Review(r)) if r.can_yes())
                     && let Some(Dialog::Review(r)) = self.dialog.take()
                 {
+                    self.settings.welcomed = true;
                     let chosen = r.chosen().cloned().collect();
                     (r.on_yes)(self, chosen);
                 }
@@ -631,7 +740,7 @@ impl App {
         let key = added_key(&game);
         self.settings.added.push(game);
         self.save_settings();
-        self.filter.clear();
+        self.show_all();
         self.rebuild(Some(key), |app| {
             if app.current().is_some_and(|e| e.data.is_none() && !e.has_added) {
                 app.ask_which();
@@ -721,6 +830,7 @@ impl App {
     }
 
     fn tell(&mut self, key: &str, text: String, problem: bool) {
+        self.to_top = true;
         if let Some(e) = self.entry_mut(key) {
             e.result = Some(Note { problem, ..text.into() });
         }
@@ -728,6 +838,8 @@ impl App {
 
     fn toggle_practice(&mut self) {
         let remove = self.has_practice;
+        self.settings.welcomed = true;
+        self.save_settings();
         self.away(
             move |pc| {
                 if !remove {
@@ -740,7 +852,7 @@ impl App {
                 if let Err(e) = result {
                     app.problem = Some(format!("The practice game couldn't be changed. ({e})"));
                 }
-                app.filter.clear();
+                app.show_all();
                 app.rebuild((!remove).then(|| practice::KEY.to_owned()), |_| {});
             },
         );
@@ -761,6 +873,32 @@ impl App {
         self.rebuild(Some(w.key), |_| {});
     }
 
+    // ---- What the window remembers ----
+
+    /// Keeps a text size that was changed with the keyboard.
+    pub fn note_zoom(&mut self) {
+        let now = self.ctx.zoom_factor();
+        let kept = now.clamp(*ZOOM.start(), *ZOOM.end());
+        if kept != now {
+            self.ctx.set_zoom_factor(kept);
+        }
+        if (self.settings.zoom.unwrap_or(1.0) - kept).abs() > 0.001 {
+            self.settings.zoom = Some(kept);
+            self.save_settings();
+        }
+    }
+
+    /// Called when the window closes. Not being able to write this down is no reason to bother anyone.
+    pub fn note_closing(&mut self, window: Option<Shape>) {
+        let mut new = self.settings.clone();
+        new.last = self.selected.clone().or(new.last);
+        new.window = window.or(new.window);
+        if new != self.settings {
+            self.settings = new;
+            let _ = self.settings.save(&self.pc.data_dir);
+        }
+    }
+
     // ---- Steps that change something ----
 
     /// Looks at the files once more, so that the review shows them as they are now.
@@ -778,9 +916,11 @@ impl App {
         if let Some(e) = self.entry_mut(&key) {
             e.result = None;
         }
+        self.pc.backups.progress.start(0);
         self.busy = Some((busy.to_owned(), Instant::now()));
         self.away(step, move |app, result| {
             let problem = result.is_err();
+            app.to_top = true;
             let note = result.unwrap_or_else(|t| Note { problem: true, ..t.text.into() });
             if let Some(e) = app.entry_mut(&key) {
                 e.result = Some(note);
@@ -897,11 +1037,9 @@ impl App {
         self.ask(review);
     }
 
-    fn export(&mut self, chosen: Vec<Group>, mut target: PathBuf) {
+    fn export(&mut self, chosen: Vec<Group>, picked: PathBuf) {
         let Some((e, scan, scanner)) = self.parts() else { return };
-        if target.extension().is_none() {
-            target.set_extension("zip");
-        }
+        let target = save_pack::export_target(&picked);
         let game = e.game.clone();
         self.work("Exporting saves", game.key(), move |pc| {
             pc.packs().export(&game, &scan, &chosen, &scanner.guard(&game), &target)?;
@@ -921,8 +1059,8 @@ impl App {
                 match result {
                     Ok(p) => app.review_import(p),
                     Err(t) => {
-                        if let Some(e) = app.selected.clone().and_then(|k| app.entry_mut(&k)) {
-                            e.result = Some(Note { problem: true, ..t.text.into() });
+                        if let Some(key) = app.selected.clone() {
+                            app.tell(&key, t.text, true);
                         }
                     }
                 }
@@ -972,8 +1110,11 @@ impl App {
         let Some((e, scan, scanner)) = self.parts() else { return };
         let game = e.game.clone();
         self.work("Importing saves", game.key(), move |pc| {
-            pc.changer().write(&game, &scan.data_name, &p.files, &p.registry, &scanner.guard(&game), Reason::BeforeImport)?;
-            Ok(if p.replaces.is_empty() { "Saves imported." } else { "Saves imported. The ones they replaced are in a backup below." }.into())
+            let b = pc.changer().write(&game, &scan.data_name, &p.files, &p.registry, &scanner.guard(&game), Reason::BeforeImport)?;
+            if b.is_empty() {
+                return Ok("Saves imported.".into());
+            }
+            Ok(Note { undo: Some(b.id), ..Note::from("Saves imported. The ones they replaced are in a backup, and Restore brings them back.") })
         });
     }
 
@@ -983,15 +1124,22 @@ impl App {
 
     fn review_restore(&mut self, id: &str) {
         let Some(b) = self.backup(id).cloned() else { return };
-        let warning = "This backup includes saves. Progress made since then in the same save files will be swapped for the older one.";
+        let mut warnings = vec![];
+        if b.includes_saves && !b.files.is_empty() {
+            warnings.push("This backup includes saves. Progress made since then in the same save files will be swapped for the older one.".to_owned());
+        }
+        // Only the backup itself still knows about these, so say where the files will go.
+        let known = self.settings.places.get(&b.game_key);
+        let lost = |p: &&PathBuf| !known.is_some_and(|k| k.iter().any(|k| names::same_path(&k.path, p, names::HOST_FOLDS)));
+        warnings.extend(b.picked.iter().filter(lost).map(|p| format!("Some of it goes to {}, a folder that was added by hand and that the app no longer has on its list.", p.display())));
         let review = Review {
             title: "Restore this backup?".into(),
             intro: format!(
-                "{}. {}. These files go back where they were. Newer versions of the same files are backed up first, so you can undo this too.",
+                "{}. {}. These files go back where they were. Newer versions of the same files are backed up first, so you can undo this too. Files that aren't in this backup stay as they are.",
                 words::date(&b.created),
                 words::backup_line(&b)
             ),
-            warnings: if b.includes_saves && !b.files.is_empty() { vec![warning.into()] } else { vec![] },
+            warnings,
             yes: "Restore",
             ..Review::new(|app, _| app.restore(b, "Restoring", "The backup is restored."))
         };
