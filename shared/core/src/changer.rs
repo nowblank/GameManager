@@ -2,7 +2,7 @@
 //! then change anything. If a step fails, everything already done is put back.
 
 use crate::backup::{Backup, BackupStore, Reason, SavedFile, SavedKey, State};
-use crate::file_ops::{self, FileOps, Marks};
+use crate::file_ops::{self, FileOps, Marks, patiently};
 use crate::folders::{Anchor, DataPath, Roots};
 use crate::guard::Guard;
 use crate::names;
@@ -163,11 +163,13 @@ impl Changer<'_> {
                 if !exists(full) {
                     continue;
                 }
-                // The game or a cloud sync wrote to it after it was copied, so the backup is already out of date.
-                if stamps.get(&saved.path) != Some(&stamp(full)?) {
-                    return Err(moved_on(full));
-                }
-                self.ops.delete(full)?;
+                patiently(|| {
+                    // The game or a cloud sync wrote to it after it was copied, so the backup is already out of date.
+                    if stamps.get(&saved.path) != Some(&stamp(full)?) {
+                        return Err(moved_on(full));
+                    }
+                    self.ops.delete(full)
+                })?;
                 done.files.push(saved.clone());
                 removed.push(full.clone());
             }
@@ -441,8 +443,10 @@ impl Changer<'_> {
                 return Err(io::Error::other("a file changed while it was being copied"));
             }
             file_ops::set_modified(&temp, modified)?;
-            last_check()?;
-            self.ops.move_into(&temp, full)
+            patiently(|| {
+                last_check()?;
+                self.ops.move_into(&temp, full)
+            })
         })();
         if outcome.is_err() {
             let _ = fs::remove_file(&temp);
@@ -456,7 +460,7 @@ impl Changer<'_> {
     fn put_back(&self, backup: &Backup, roots: &Roots, done: Progress) -> Vec<String> {
         let mut failed = vec![];
         for a in &done.added {
-            if exists(a) && self.ops.delete(a).is_err() {
+            if exists(a) && patiently(|| self.ops.delete(a)).is_err() {
                 failed.push(short_name(a));
             }
         }

@@ -649,6 +649,68 @@ fn the_keyboard_walks_through_the_list_and_the_app_opens_where_it_was() {
     assert_eq!(now(&t.open(Theme::Light)), "Tiny Rail Yard");
 }
 
+/// Tab puts the keyboard on a game, and from there the arrows and Space stay on the same one.
+#[test]
+fn the_keyboard_stays_on_the_game_it_picked() {
+    let t = Test::full();
+    let mut s = t.open(Theme::Light);
+    let row = |s: &Screen, name: &str| s.0.get_by_role_and_label(Role::Button, name).accesskit_node().is_focused();
+    s.0.get_by_role_and_label(Role::Button, "Harbor Lights").focus();
+    s.settle();
+    assert!(row(&s, "Harbor Lights"));
+    for name in ["Moon Farm", "Space Farm", "Tiny Rail Yard", "Tiny Rail Yard"] {
+        s.0.key_press(egui::Key::ArrowDown);
+        s.settle();
+        assert_eq!(s.app().current().unwrap().game.name, name);
+        assert!(row(&s, name), "the keyboard isn't on {name}");
+    }
+}
+
+/// The list is put together again while a question is open, and the page changes under it.
+#[test]
+fn a_yes_is_always_about_the_game_that_was_asked_about() {
+    let t = Test::full();
+    let mut s = t.open(Theme::Light);
+    s.press("Space Farm");
+    s.press("Reset settings");
+    s.0.state_mut().selected = Some("Gog:12".into());
+    s.press("Reset settings");
+    assert!(!t.w.path(Anchor::Roaming, "Space Farm/options.ini").exists());
+    assert_eq!(t.w.backups.list()[0].game_key, "Steam:100");
+
+    // The game itself is gone from the list.
+    let before = t.snapshot();
+    s.press("Space Farm");
+    s.press("Clear saves");
+    s.tick("I understand that my saves for this game will be cleared");
+    s.0.state_mut().entries.retain(|e| e.game.key() != "Steam:100");
+    s.0.state_mut().press(Press::Yes);
+    s.settle();
+    assert!(s.shows("isn't in the list any more"));
+    assert_eq!(t.snapshot(), before);
+}
+
+/// Someone added a game by hand, and a newer version of the app finds it in its store.
+#[test]
+fn a_game_added_by_hand_keeps_its_folders_when_its_store_is_known_later() {
+    let mut t = Test::full();
+    let (game, data) = (t.w.dir("D/itch/farm"), t.w.dir("D/farm data"));
+    fs::write(data.join("a.ini"), "x").unwrap();
+    let mut s = t.open(Theme::Light);
+    *t.shell.pick.lock().unwrap() = Some(game.clone());
+    s.press("Add game");
+    s.press("It isn't in this list");
+    *t.shell.pick.lock().unwrap() = Some(data);
+    s.press("Add folder");
+    s.press("Add");
+    drop(s);
+    t.games.push(Game::new(Store::Itch, "77", "Farm", Some(game)));
+    let mut s = t.open(Theme::Light);
+    assert_eq!(s.app().entries.len(), 5);
+    s.press("farm");
+    assert!(s.shows("You said: not sure"));
+}
+
 #[test]
 fn the_list_can_show_one_store_or_only_games_with_backups() {
     let t = Test::full();

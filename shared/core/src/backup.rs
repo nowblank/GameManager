@@ -237,7 +237,9 @@ impl BackupStore {
         self.forget(&dir);
         patiently(|| fs::rename(&dir, &going))?;
         make_deletable(&going);
-        fs::remove_dir_all(going)
+        // The backup is gone from here on. If a part is still in use, the next start clears it away.
+        let _ = fs::remove_dir_all(going);
+        Ok(())
     }
 
     /// Finishes deleting what a power cut or an open file left behind.

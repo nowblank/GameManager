@@ -133,14 +133,11 @@ static SAME_GAME: LazyLock<Regex> = LazyLock::new(|| {
     RegexBuilder::new(&format!(r"[\s:(\[–—-]+({box_of}|(for )?windows( 1[01])?( edition)?|pc)[)\]]?\s*$")).case_insensitive(true).build().expect("a fixed pattern")
 });
 
-/// The title without what the store added, or `None` when there is nothing to take off.
+/// The title without the last thing the store added, or `None` when there is nothing to take off.
 fn without_edition(name: &str) -> Option<String> {
     let clean: String = name.chars().filter(|c| !matches!(c, '™' | '®' | '©')).collect();
-    let mut short = clean.trim();
-    while let Some(m) = SAME_GAME.find(short) {
-        short = &short[..m.start()];
-    }
-    (short.len() < clean.trim().len() && !normalize(short).is_empty()).then(|| short.to_owned())
+    let short = &clean[..SAME_GAME.find(&clean)?.start()];
+    (!normalize(short).is_empty()).then(|| short.to_owned())
 }
 
 /// Letters and digits only, so that "SPACE FARM™" and "Space Farm" are the same.
@@ -231,7 +228,24 @@ impl Catalog {
         }
         let folder = game.install.as_ref().and_then(|i| i.file_name()).map(|f| f.to_string_lossy()).unwrap_or_default();
         let by_folder = self.by_folder.get(&normalize(folder.strip_suffix(".app").unwrap_or(&folder))).and_then(only);
-        by_folder.or_else(|| self.by_name.get(&normalize(&without_edition(&game.name)?)).and_then(only))
+        by_folder.or_else(|| self.find_without_edition(&game.name))
+    }
+
+    /// Takes off one thing at a time and stops at the first title that exists, because "Ultimate Edition for Windows" may
+    /// be listed as the Ultimate Edition.
+    fn find_without_edition(&self, name: &str) -> Option<(&GameData, MatchKind)> {
+        let mut short = without_edition(name)?;
+        loop {
+            let key = normalize(&short);
+            if let Some(list) = self.by_name.get(&key) {
+                let [i] = list[..] else { return None };
+                // Another name for a game is too loose here: "Minecraft" is one for the Java Edition only.
+                let own = &self.games[i].name;
+                let same = normalize(own) == key || without_year(own).is_some_and(|n| normalize(n) == key);
+                return same.then_some((&self.games[i], MatchKind::ByName));
+            }
+            short = without_edition(&short)?;
+        }
     }
 
     pub fn search(&self, text: &str, limit: usize) -> Vec<&GameData> {

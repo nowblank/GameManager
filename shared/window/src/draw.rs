@@ -151,7 +151,11 @@ impl App {
                 if self.in_rows && go == Some(i) {
                     r.request_focus();
                 }
-                in_rows |= r.has_focus();
+                if r.has_focus() {
+                    in_rows = true;
+                    // The arrows are handled above. Without this, the window would move on by one more by itself.
+                    ui.memory_mut(|m| m.set_focus_lock_filter(r.id, egui::EventFilter { vertical_arrows: true, ..Default::default() }));
+                }
                 if r.clicked() {
                     presses.push(Press::Select(key));
                 }

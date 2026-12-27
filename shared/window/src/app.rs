@@ -480,6 +480,14 @@ impl App {
                 if let Some(me) = std::env::current_exe().ok().and_then(|p| names::real_path(&p)) {
                     games.retain(|g| !g.install.as_ref().and_then(|d| names::real_path(d)).is_some_and(|d| names::is_inside(&me, &d, names::HOST_FOLDS)));
                 }
+                let backups: Vec<Backup> = pc.backups.list().into_iter().filter(|b| b.state != State::Copying).collect();
+                // A game that was added by hand before its store was known keeps its own page when there is something on it.
+                let used = |a: &&AddedGame| {
+                    let key = added_key(a);
+                    settings.places.contains_key(&key) || settings.matches.contains_key(&key) || backups.iter().any(|b| b.game_key == key)
+                };
+                let mine: HashSet<String> = settings.added.iter().filter(used).map(|a| names::path_key(&a.folder, names::HOST_FOLDS)).collect();
+                games.retain(|g| !g.install.as_ref().is_some_and(|d| mine.contains(&names::path_key(d, names::HOST_FOLDS))));
                 let mut folders: HashSet<String> = games.iter().filter_map(|g| g.install.as_ref()).map(|d| names::path_key(d, names::HOST_FOLDS)).collect();
                 for a in &settings.added {
                     if folders.insert(names::path_key(&a.folder, names::HOST_FOLDS)) {
@@ -493,12 +501,12 @@ impl App {
                 let installed: HashSet<String> = games.iter().map(Game::key).collect();
                 // A game that was removed can still have backups, and they shouldn't be hidden.
                 let mut keys = installed.clone();
-                let mut backups: HashMap<String, Vec<Backup>> = HashMap::new();
-                for b in pc.backups.list().into_iter().filter(|b| b.state != State::Copying) {
+                let mut by_game: HashMap<String, Vec<Backup>> = HashMap::new();
+                for b in backups {
                     if b.game_key != practice::KEY && keys.insert(b.game_key.clone()) {
                         games.push(Game::from_backup(&b));
                     }
-                    backups.entry(b.game_key.clone()).or_default().push(b);
+                    by_game.entry(b.game_key.clone()).or_default().push(b);
                 }
                 let mut entries: Vec<Entry> = games
                     .iter()
@@ -506,7 +514,7 @@ impl App {
                         let key = g.key();
                         let (data, matched) = find_data(g, &key, &catalog, &settings.matches);
                         let has_added = settings.places.get(&key).is_some_and(|p| p.iter().any(|p| !p.removed));
-                        Entry { game: g.clone(), data, matched, installed: installed.contains(&key), scan: None, scanning: false, result: None, backups: backups.remove(&key).unwrap_or_default(), has_added, turn: 0 }
+                        Entry { game: g.clone(), data, matched, installed: installed.contains(&key), scan: None, scanning: false, result: None, backups: by_game.remove(&key).unwrap_or_default(), has_added, turn: 0 }
                     })
                     .collect();
                 entries.sort_by_key(|e| names::fold(&e.game.name));
@@ -536,7 +544,9 @@ impl App {
                 app.scanner = Some(Arc::new(scanner));
                 app.has_practice = has_practice;
                 app.find_row = select.is_some() || app.find_row;
-                let wanted = select.or(app.selected.take());
+                // Someone who is answering a question stays on the page it's about.
+                let answering = app.busy.is_some() || app.dialog.is_some() || app.picking;
+                let wanted = if answering { app.selected.take() } else { select.or(app.selected.take()) };
                 app.selected = wanted.filter(|k| app.entry(k).is_some()).or_else(|| Some(app.entries.first()?.game.key()));
                 app.refresh_selected();
                 then(app);
@@ -640,9 +650,13 @@ impl App {
             Press::ChangeMatch => self.ask_which(),
             Press::Clear(Reason::ResetSettings) => self.look_first(App::review_reset),
             Press::Clear(reason) => self.look_first(move |app| app.review_clear(reason)),
-            Press::AddFolder => self.pick(Pick::DataFolder, App::check_place),
-            Press::AddFile => self.pick(Pick::DataFile, App::check_place),
-            Press::ChangeLabel(path) => self.check_place(path),
+            Press::AddFolder => self.pick_for(Pick::DataFolder, App::check_place),
+            Press::AddFile => self.pick_for(Pick::DataFile, App::check_place),
+            Press::ChangeLabel(path) => {
+                if let Some(key) = self.selected.clone() {
+                    self.check_place(key, path);
+                }
+            }
             Press::RemovePlace(path) => self.remove_place(&path),
             Press::OpenPlace(path) => self.shell.show_folder(if path.is_dir() { &path } else { path.parent().unwrap_or(&path) }),
             Press::NotListed => self.pick_match(""),
@@ -653,7 +667,7 @@ impl App {
             }
             Press::RemoveGame => self.review_remove_game(),
             Press::Export => self.look_first(App::review_export),
-            Press::Import => self.pick(Pick::ImportFrom, App::check_import),
+            Press::Import => self.pick_for(Pick::ImportFrom, App::check_import),
             Press::OpenSaves => {
                 if let Some(f) = self.current().and_then(|e| e.scan.as_ref()?.saves().find_map(|g| g.folder.clone())) {
                     self.shell.show_folder(&f);
@@ -700,6 +714,13 @@ impl App {
         );
     }
 
+    /// Picks something for the game whose page is open now, whichever page is open afterwards.
+    fn pick_for(&mut self, what: Pick, then: impl FnOnce(&mut App, String, PathBuf) + Send + 'static) {
+        if let Some(key) = self.selected.clone() {
+            self.pick(what, move |app, path| then(app, key, path));
+        }
+    }
+
     fn add_game(&mut self, picked: PathBuf) {
         let folder = names::through_links(&picked);
         let holds_more = folder.parent().is_none() || self.pc.folders.all().any(|p| names::is_same_or_inside(p, &folder, names::HOST_FOLDS));
@@ -741,8 +762,8 @@ impl App {
         self.settings.added.push(game);
         self.save_settings();
         self.show_all();
-        self.rebuild(Some(key), |app| {
-            if app.current().is_some_and(|e| e.data.is_none() && !e.has_added) {
+        self.rebuild(Some(key.clone()), move |app| {
+            if app.is_idle() && app.current().is_some_and(|e| e.game.key() == key && e.data.is_none() && !e.has_added) {
                 app.ask_which();
             }
         });
@@ -789,9 +810,9 @@ impl App {
     // ---- Places the user adds ----
 
     /// Looks at what the user picked, and asks what's in it when the app may use it.
-    fn check_place(&mut self, picked: PathBuf) {
-        let (Some(e), Some(scanner)) = (self.current().filter(|e| !e.is_practice()), self.scanner.clone()) else { return };
-        let (key, game) = (e.game.key(), e.game.clone());
+    fn check_place(&mut self, key: String, picked: PathBuf) {
+        let (Some(e), Some(scanner)) = (self.entry(&key).filter(|e| !e.is_practice()), self.scanner.clone()) else { return };
+        let game = e.game.clone();
         self.busy = Some(("Looking at what you picked".into(), Instant::now()));
         self.away(
             move |_| added::look(&picked, &scanner.guard(&game)).map_err(|why| (picked, why)),
@@ -840,6 +861,7 @@ impl App {
         let remove = self.has_practice;
         self.settings.welcomed = true;
         self.save_settings();
+        self.busy = Some(("Setting up the practice game".into(), Instant::now()));
         self.away(
             move |pc| {
                 if !remove {
@@ -849,6 +871,7 @@ impl App {
                 pc.backups.list().iter().filter(|b| b.game_key == practice::KEY).try_for_each(|b| pc.backups.delete(&b.id))
             },
             move |app, result| {
+                app.busy = None;
                 if let Err(e) = result {
                     app.problem = Some(format!("The practice game couldn't be changed. ({e})"));
                 }
@@ -905,9 +928,13 @@ impl App {
     fn look_first(&mut self, then: impl FnOnce(&mut App) + Send + 'static) {
         let Some(key) = self.selected.clone() else { return };
         self.busy = Some(("Looking at this game's files".into(), Instant::now()));
-        self.refresh(key, |app| {
+        self.refresh(key.clone(), move |app| {
             app.busy = None;
-            then(app);
+            // The list may have been put together again meanwhile. What follows is still about the same game.
+            if app.entry(&key).is_some() {
+                app.selected = Some(key);
+                then(app);
+            }
         });
     }
 
@@ -920,6 +947,7 @@ impl App {
         self.busy = Some((busy.to_owned(), Instant::now()));
         self.away(step, move |app, result| {
             let problem = result.is_err();
+            app.pc.backups.progress.start(0);
             app.to_top = true;
             let note = result.unwrap_or_else(|t| Note { problem: true, ..t.text.into() });
             if let Some(e) = app.entry_mut(&key) {
@@ -940,12 +968,23 @@ impl App {
 
     /// The parts of the current game that every step needs.
     fn parts(&self) -> Option<(&Entry, Arc<Scan>, Arc<Scanner>)> {
-        let e = self.current()?;
+        self.parts_of(self.selected.as_deref()?)
+    }
+
+    /// The same for the game that a question was about. The list can change while the question is open, so what comes
+    /// after a yes never goes by which game is selected.
+    fn parts_of(&self, key: &str) -> Option<(&Entry, Arc<Scan>, Arc<Scanner>)> {
+        let e = self.entry(key)?;
         Some((e, e.scan.clone()?, self.scanner.clone()?))
+    }
+
+    fn game_is_gone(&mut self) {
+        self.problem = Some("That game isn't in the list any more, so nothing was changed.".into());
     }
 
     fn review_reset(&mut self) {
         let Some((e, scan, _)) = self.parts().filter(|p| p.0.can(Reason::ResetSettings)) else { return };
+        let key = e.game.key();
         let review = Review {
             title: format!("Reset settings for {}?", e.game.name),
             intro: "The ticked files move to a backup, and the game starts with fresh ones. You can restore the backup at any time.".into(),
@@ -955,13 +994,14 @@ impl App {
             kept: scan.groups.iter().filter(|g| g.kind != Kind::Settings).map(|g| Line { can_tick: false, ..Line::group(g, false, Some(why_kept(g).into())) }).collect(),
             warnings: e.notices(),
             yes: "Reset settings",
-            ..Review::new(|app, chosen| app.clear(chosen, Reason::ResetSettings, "Resetting settings"))
+            ..Review::new(move |app, chosen| app.clear(&key, chosen, Reason::ResetSettings, "Resetting settings"))
         };
         self.ask(review);
     }
 
     fn review_clear(&mut self, reason: Reason) {
         let Some((e, scan, _)) = self.parts().filter(|p| p.0.can(reason)) else { return };
+        let key = e.game.key();
         let name = &e.game.name;
         let undo = "Everything ticked moves to a backup first, so you can undo it.";
         let (title, intro, yes, busy, consent) = match reason {
@@ -1003,13 +1043,13 @@ impl App {
             yes,
             danger: consent.is_some(),
             consent,
-            ..Review::new(move |app, chosen| app.clear(chosen, reason, busy))
+            ..Review::new(move |app, chosen| app.clear(&key, chosen, reason, busy))
         };
         self.ask(review);
     }
 
-    fn clear(&mut self, chosen: Vec<Group>, reason: Reason, busy: &str) {
-        let Some((e, scan, scanner)) = self.parts() else { return };
+    fn clear(&mut self, key: &str, chosen: Vec<Group>, reason: Reason, busy: &str) {
+        let Some((e, scan, scanner)) = self.parts_of(key) else { return self.game_is_gone() };
         let (game, practice) = (e.game.clone(), e.is_practice());
         self.work(busy, game.key(), move |pc| {
             let b = pc.changer().clear(&game, &scan, &chosen, &scanner.guard(&game), reason)?;
@@ -1025,20 +1065,20 @@ impl App {
     fn review_export(&mut self) {
         let Some((e, scan, _)) = self.parts().filter(|p| p.0.has_saves()) else { return };
         let unclear = |g: &Group| (g.kind != Kind::Save).then(|| "The list isn't clear about this one, so it's included to be safe.".to_owned());
-        let name = save_pack::suggested_name(&e.game.name);
+        let (key, name) = (e.game.key(), save_pack::suggested_name(&e.game.name));
         let review = Review {
             title: format!("Export saves for {}", e.game.name),
             intro: "The ticked saves are copied into one .zip file that you can keep or move to another computer. Nothing in the game changes.".into(),
             lines_title: "Will be copied",
             lines: scan.saves().map(|g| Line::group(g, true, unclear(g))).collect(),
             yes: "Choose where to save it",
-            ..Review::new(|app, chosen| app.pick(Pick::ExportTo(name), |app, target| app.export(chosen, target)))
+            ..Review::new(|app, chosen| app.pick(Pick::ExportTo(name), move |app, target| app.export(&key, chosen, target)))
         };
         self.ask(review);
     }
 
-    fn export(&mut self, chosen: Vec<Group>, picked: PathBuf) {
-        let Some((e, scan, scanner)) = self.parts() else { return };
+    fn export(&mut self, key: &str, chosen: Vec<Group>, picked: PathBuf) {
+        let Some((e, scan, scanner)) = self.parts_of(key) else { return self.game_is_gone() };
         let target = save_pack::export_target(&picked);
         let game = e.game.clone();
         self.work("Exporting saves", game.key(), move |pc| {
@@ -1047,29 +1087,25 @@ impl App {
         });
     }
 
-    fn check_import(&mut self, file: PathBuf) {
-        let Some((e, _, scanner)) = self.parts() else { return };
+    fn check_import(&mut self, key: String, file: PathBuf) {
+        let Some((e, _, scanner)) = self.parts_of(&key) else { return self.game_is_gone() };
         let data = e.scan_data();
         let game = e.game.clone();
         self.busy = Some(("Checking the file".into(), Instant::now()));
         self.away(
             move |pc| pc.packs().open(&file, &game, &data, &scanner),
-            |app, result| {
+            move |app, result| {
                 app.busy = None;
                 match result {
-                    Ok(p) => app.review_import(p),
-                    Err(t) => {
-                        if let Some(key) = app.selected.clone() {
-                            app.tell(&key, t.text, true);
-                        }
-                    }
+                    Ok(p) => app.review_import(key, p),
+                    Err(t) => app.tell(&key, t.text, true),
                 }
             },
         );
     }
 
-    fn review_import(&mut self, p: Preview) {
-        let Some((e, _, scanner)) = self.parts() else { return };
+    fn review_import(&mut self, key: String, p: Preview) {
+        let Some((e, _, scanner)) = self.parts_of(&key) else { return self.game_is_gone() };
         let mut warnings: Vec<String> = e.cloud_notice().into_iter().collect();
         if p.moved_account {
             warnings.push("These saves came from another account. They'll go to this computer's account folder, but some games only load saves from the account that made them.".into());
@@ -1101,13 +1137,13 @@ impl App {
             lines: files.chain(keys).collect(),
             warnings,
             yes: "Import saves",
-            ..Review::new(|app, _| app.import(p))
+            ..Review::new(move |app, _| app.import(&key, p))
         };
         self.ask(review);
     }
 
-    fn import(&mut self, p: Preview) {
-        let Some((e, scan, scanner)) = self.parts() else { return };
+    fn import(&mut self, key: &str, p: Preview) {
+        let Some((e, scan, scanner)) = self.parts_of(key) else { return self.game_is_gone() };
         let game = e.game.clone();
         self.work("Importing saves", game.key(), move |pc| {
             let b = pc.changer().write(&game, &scan.data_name, &p.files, &p.registry, &scanner.guard(&game), Reason::BeforeImport)?;

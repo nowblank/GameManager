@@ -103,8 +103,9 @@ fn set_attributes(path: &Path, attributes: u32) {
     unsafe { windows_sys::Win32::Storage::FileSystem::SetFileAttributesW(wide.as_ptr(), attributes) };
 }
 
-/// Windows refuses to delete or replace a file that is marked read-only.
-fn allow_change(path: &Path) {
+/// Windows refuses to delete or replace a file that is marked read-only, so the mark goes first. It comes back when the
+/// step fails after all.
+fn without_mark(path: &Path, step: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -112,14 +113,16 @@ fn allow_change(path: &Path) {
             && meta.file_attributes() & 1 != 0
         {
             set_attributes(path, meta.file_attributes() & !1);
+            return step().inspect_err(|_| set_attributes(path, meta.file_attributes()));
         }
     }
-    #[cfg(not(windows))]
     let _ = path;
+    step()
 }
 
 /// Virus scanners and search programs open every new file for a moment, and Windows then refuses to move or delete it.
-/// That is over quickly, so this tries again for about a second.
+/// That is over quickly, so this tries again for about a second. Whatever has to be true before the step belongs inside
+/// it, because a game or a cloud sync can write to a file between two tries.
 pub fn patiently<T>(mut step: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     for pause in [10, 30, 60, 120, 250, 500] {
         match step() {
@@ -184,14 +187,12 @@ pub trait FileOps: Send + Sync {
     }
 
     fn delete(&self, path: &Path) -> io::Result<()> {
-        allow_change(path);
-        patiently(|| fs::remove_file(path))
+        without_mark(path, || fs::remove_file(path))
     }
 
     /// Puts a finished file in place in one step, so a power cut never leaves half a file there.
     fn move_into(&self, temp: &Path, target: &Path) -> io::Result<()> {
-        allow_change(target);
-        patiently(|| fs::rename(temp, target))
+        without_mark(target, || fs::rename(temp, target))
     }
 
     fn free_space(&self, folder: &Path) -> u64 {
