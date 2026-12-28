@@ -166,7 +166,7 @@ fn a_good_pick_can_be_cleared_and_restored_wherever_it_is() {
 }
 
 #[test]
-fn a_backup_can_only_go_back_to_places_that_were_added() {
+fn a_backup_only_goes_back_to_where_it_came_from() {
     let mut w = World::windows();
     let dir = w.dir("D/Old Farm");
     fs::write(dir.join("a.ini"), "x").unwrap();
@@ -174,14 +174,23 @@ fn a_backup_can_only_go_back_to_places_that_were_added() {
     let d = data(&[]);
     let b = w.reset(&d).unwrap();
     let after = w.snapshot();
-    let kept = std::mem::take(&mut w.added);
-    assert!(w.restore(&b, &d).unwrap_err().text.contains("added to this game"));
-    w.added = kept;
+    // The app's settings are lost, so only the backup still knows about the folder.
+    w.added.clear();
+    let mut without = b.clone();
+    without.picked.clear();
+    assert!(w.restore(&without, &d).unwrap_err().text.contains("added to this game"));
+    // An edited backup still can't reach a system folder.
     let mut edited = b.clone();
     edited.files[0].path.relative = edited.files[0].path.relative.replace("D/Old Farm", "Windows");
-    assert!(w.restore(&edited, &d).unwrap_err().nothing_changed);
+    fs::create_dir_all(w.backups.stored_file(&b.id, &edited.files[0].path).parent().unwrap()).unwrap();
+    fs::copy(w.backups.stored_file(&b.id, &b.files[0].path), w.backups.stored_file(&b.id, &edited.files[0].path)).unwrap();
+    for picked in [w.dir("Windows"), w.root.clone(), dir.clone()] {
+        edited.picked = vec![picked];
+        assert!(w.restore(&edited, &d).unwrap_err().nothing_changed);
+    }
     assert_eq!(w.snapshot(), after);
     w.restore(&b, &d).unwrap();
+    assert!(dir.join("a.ini").exists());
 }
 
 #[test]

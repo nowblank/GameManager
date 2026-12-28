@@ -57,6 +57,9 @@ pub trait Registry: Send + Sync {
     fn write(&self, path: &str, key: &RegKey) -> io::Result<()>;
     fn delete_tree(&self, path: &str) -> io::Result<()>;
 
+    /// Every key right inside this one, with its name. A name can hold a "/", which a path can't express.
+    fn children(&self, path: &str) -> Vec<(String, Peek)>;
+
     fn value(&self, key: &str, name: &str) -> Option<String> {
         self.peek(key)?.values.remove(&name.to_lowercase()).filter(|v| !v.trim().is_empty())
     }
@@ -82,14 +85,23 @@ fn walk<'a>(root: &'a RegKey, path: &str) -> Option<&'a RegKey> {
     parts(path).try_fold(root, child)
 }
 
+fn child_or_make<'a>(key: &'a mut RegKey, name: &str) -> &'a mut RegKey {
+    let at = key.keys.iter().position(|k| k.name.eq_ignore_ascii_case(name)).unwrap_or_else(|| {
+        key.keys.push(RegKey { name: name.to_owned(), ..RegKey::default() });
+        key.keys.len() - 1
+    });
+    &mut key.keys[at]
+}
+
 fn walk_or_make<'a>(root: &'a mut RegKey, path: &str) -> &'a mut RegKey {
-    parts(path).fold(root, |key, name| {
-        let at = key.keys.iter().position(|k| k.name.eq_ignore_ascii_case(name)).unwrap_or_else(|| {
-            key.keys.push(RegKey { name: name.to_owned(), ..RegKey::default() });
-            key.keys.len() - 1
-        });
-        &mut key.keys[at]
-    })
+    parts(path).fold(root, child_or_make)
+}
+
+fn peek_at(key: &RegKey) -> Peek {
+    Peek {
+        values: key.values.iter().map(|v| (v.name.to_lowercase(), v.data.clone())).collect(),
+        keys: key.keys.iter().map(|k| k.name.clone()).collect(),
+    }
 }
 
 fn put(into: &mut RegKey, from: &RegKey) {
@@ -98,7 +110,7 @@ fn put(into: &mut RegKey, from: &RegKey) {
         into.values.push(v.clone());
     }
     for k in &from.keys {
-        put(walk_or_make(into, &k.name), k);
+        put(child_or_make(into, &k.name), k);
     }
 }
 
@@ -115,12 +127,11 @@ impl Registry for MemoryRegistry {
     }
 
     fn peek(&self, path: &str) -> Option<Peek> {
-        let root = self.root.lock().unwrap();
-        let key = walk(&root, path)?;
-        Some(Peek {
-            values: key.values.iter().map(|v| (v.name.to_lowercase(), v.data.clone())).collect(),
-            keys: key.keys.iter().map(|k| k.name.clone()).collect(),
-        })
+        walk(&self.root.lock().unwrap(), path).map(peek_at)
+    }
+
+    fn children(&self, path: &str) -> Vec<(String, Peek)> {
+        walk(&self.root.lock().unwrap(), path).into_iter().flat_map(|k| &k.keys).map(|k| (k.name.clone(), peek_at(k))).collect()
     }
 
     fn write(&self, path: &str, key: &RegKey) -> io::Result<()> {

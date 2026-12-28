@@ -121,3 +121,8 @@ pub fn place(g: &Group) -> String {
         _ => g.location.clone(),
     }
 }
+
+/// "3 backups", for a line that has little room.
+pub fn backups(n: usize) -> String {
+    if n == 1 { "1 backup".into() } else { format!("{} backups", number(n)) }
+}

@@ -505,7 +505,7 @@ fn step_names(path: &Path) -> impl Iterator<Item = String> {
 }
 
 static SAVE_NAME: LazyLock<Regex> = LazyLock::new(|| {
-    RegexBuilder::new(r"save|slot[ _-]?\d|checkpoint|\.(sav|sl2|ess|fos|lsv|rpgsave|rmmzsave|rvdata2?|rxdata|gvas|profile)$").case_insensitive(true).build().unwrap()
+    RegexBuilder::new(r"save|slot[ _-]?\d|checkpoint|progress|player ?data|achievement|high ?scores?|^(worlds?|characters?|campaigns?)$|\.(sav|es3|sl2|ess|fos|lsv|rpgsave|rmmzsave|rvdata2?|rxdata|gvas|profile)$").case_insensitive(true).build().unwrap()
 });
 
 static CACHE_NAME: LazyLock<Regex> = LazyLock::new(|| {

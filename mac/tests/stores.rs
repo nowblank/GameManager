@@ -3,7 +3,7 @@
 
 use gm_core::folders::Anchor;
 use gm_mac::Look;
-use gm_testing::World;
+use gm_testing::{World, itch_note};
 use std::fs;
 use std::path::Path;
 
@@ -42,6 +42,8 @@ fn finds_games_from_every_store() {
     write(&apps.join("Notes.app/Contents/Info.plist"), &info("Notes", "productivity"));
     write(&apps.join("Free.app/Contents/Info.plist"), &info("Free", "games")); // Not from the store.
 
+    itch_note(&support.join("itch/apps/itch-farm"), 77, "Itch Farm", "game");
+
     let heroic = support.join("heroic");
     write(&heroic.join("legendaryConfig/legendary/installed.json"), &format!(r#"{{"Oak":{{"title":"Heroic Farm","platform":"Windows","install_path":{}}}}}"#, j(&w.dir("games/Heroic"))));
     write(&heroic.join("GamesConfig/Oak.json"), r#"{"Oak":{"wineCrossoverBottle":"Games","wineVersion":{"type":"crossover"}}}"#);
@@ -54,7 +56,7 @@ fn finds_games_from_every_store() {
     list.sort();
     assert_eq!(
         list,
-        ["AppStore:com.maker.Puzzle=Puzzle", "BattleNet:farm_1=Blizz Farm", "Epic:Fern=Epic Farm", "Epic:Oak=Heroic Farm", "Gog:11=Gog Farm", "Steam:100=Space Farm"]
+        ["AppStore:com.maker.Puzzle=Puzzle", "BattleNet:farm_1=Blizz Farm", "Epic:Fern=Epic Farm", "Epic:Oak=Heroic Farm", "Gog:11=Gog Farm", "Itch:77=Itch Farm", "Steam:100=Space Farm"]
     );
     let oak = got.found.games.iter().find(|g| g.id == "Oak").unwrap();
     assert_eq!(oak.folders.as_ref().unwrap().get(Anchor::Roaming), Some(bottle.join("AppData/Roaming").as_path()));

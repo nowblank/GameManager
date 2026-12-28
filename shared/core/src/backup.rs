@@ -1,16 +1,19 @@
 //! The backups folder. Each backup is an ordinary folder that can be opened and read without this app.
 
-use crate::file_ops::Marks;
+use crate::file_ops::{Marks, patiently};
 use crate::folders::{Anchor, DataPath};
 use crate::names;
 use crate::registry::RegKey;
 use crate::scan::Kind;
 use chrono::{DateTime, FixedOffset, Local, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::SystemTime;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Reason {
@@ -88,6 +91,10 @@ pub struct Backup {
     /// Files an import or a restore was adding that weren't there before.
     #[serde(default)]
     pub added: Vec<DataPath>,
+    /// The places the user had added by hand that these files are from. With this note a backup can be restored even
+    /// when the app's settings are lost.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub picked: Vec<PathBuf>,
 }
 
 impl Backup {
@@ -100,13 +107,52 @@ impl Backup {
     }
 }
 
+/// How far the copying has got, for the window to show.
+#[derive(Default)]
+pub struct Progress {
+    done: AtomicU64,
+    total: AtomicU64,
+}
+
+impl Progress {
+    pub fn start(&self, total: u64) {
+        self.done.store(0, Relaxed);
+        self.total.store(total, Relaxed);
+    }
+
+    pub fn add(&self, bytes: u64) {
+        self.done.fetch_add(bytes, Relaxed);
+    }
+
+    /// Bytes done and bytes in all. Nothing is going on when the second one is 0.
+    pub fn now(&self) -> (u64, u64) {
+        let total = self.total.load(Relaxed);
+        (self.done.load(Relaxed).min(total), total)
+    }
+}
+
 pub struct BackupStore {
     pub folder: PathBuf,
+    pub progress: Progress,
+    work: Mutex<()>,
+    /// What was read before, with the time and size of the file it came from. Some descriptions name thousands of files.
+    known: Mutex<HashMap<PathBuf, (SystemTime, u64, Backup)>>,
 }
 
 const INFO: &str = "backup.json";
+/// How the name of a backup begins once it's being deleted. An id never starts with a dot.
+const GOING: &str = ".deleting-";
 
 impl BackupStore {
+    pub fn new(folder: PathBuf) -> BackupStore {
+        BackupStore { folder, progress: Progress::default(), work: Mutex::default(), known: Mutex::default() }
+    }
+
+    /// Held during every change. Without it, looking for half-made backups could throw away the one being made.
+    pub fn one_at_a_time(&self) -> MutexGuard<'_, ()> {
+        self.work.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub fn folder_of(&self, id: &str) -> PathBuf {
         self.folder.join(id)
     }
@@ -140,7 +186,24 @@ impl BackupStore {
         f.write_all(&serde_json::to_vec_pretty(backup)?)?;
         f.sync_all()?;
         drop(f);
-        fs::rename(temp, dir.join(INFO))
+        self.forget(&dir);
+        patiently(|| fs::rename(&temp, dir.join(INFO)))
+    }
+
+    fn forget(&self, dir: &Path) {
+        self.known.lock().unwrap_or_else(PoisonError::into_inner).remove(dir);
+    }
+
+    fn read(&self, dir: PathBuf) -> Option<Backup> {
+        let info = dir.join(INFO);
+        let meta = fs::metadata(&info).ok()?;
+        let (time, size) = (meta.modified().ok()?, meta.len());
+        if let Some((_, _, b)) = self.known.lock().unwrap_or_else(PoisonError::into_inner).get(&dir).filter(|k| (k.0, k.1) == (time, size)) {
+            return Some(b.clone());
+        }
+        let b: Backup = serde_json::from_slice(&fs::read(info).ok()?).ok()?;
+        self.known.lock().unwrap_or_else(PoisonError::into_inner).insert(dir, (time, size, b.clone()));
+        Some(b)
     }
 
     /// All backups, newest first. Folders that can't be read are passed over.
@@ -150,7 +213,7 @@ impl BackupStore {
             .flatten()
             .flatten()
             .filter_map(|e| {
-                let b: Backup = serde_json::from_slice(&fs::read(e.path().join(INFO)).ok()?).ok()?;
+                let b = self.read(e.path())?;
                 (b.version == 1 && e.file_name().to_str() == Some(&b.id)).then_some(b)
             })
             .collect();
@@ -169,8 +232,24 @@ impl BackupStore {
         if names::is_link(&meta) || !meta.is_dir() || !dir.join(INFO).is_file() {
             return Err(refuse());
         }
-        make_deletable(&dir);
-        fs::remove_dir_all(dir)
+        // First out of the way in one step. If a file inside is open somewhere, the backup stays whole.
+        let going = self.folder.join(format!("{GOING}{id}"));
+        self.forget(&dir);
+        patiently(|| fs::rename(&dir, &going))?;
+        make_deletable(&going);
+        // The backup is gone from here on. If a part is still in use, the next start clears it away.
+        let _ = fs::remove_dir_all(going);
+        Ok(())
+    }
+
+    /// Finishes deleting what a power cut or an open file left behind.
+    pub fn sweep(&self) {
+        for e in fs::read_dir(&self.folder).into_iter().flatten().flatten() {
+            if e.file_name().to_str().is_some_and(|n| n.starts_with(GOING)) && e.file_type().is_ok_and(|t| t.is_dir()) {
+                make_deletable(&e.path());
+                let _ = fs::remove_dir_all(e.path());
+            }
+        }
     }
 }
 

@@ -1,11 +1,14 @@
 //! Draws the window. Nothing in here changes a game: a press is only noted, and `App::press` does the rest.
 
-use crate::app::{App, Dialog, Entry, NameForm, PlaceForm, Press, Which};
+use crate::app::{App, Dialog, Entry, NameForm, PlaceForm, Press, Show, Which, ZOOM};
 use crate::look::{self, Look, beside, button, button_wide, card, colors, head, link, link_flush, note, path, small, soft, strong, title};
 use crate::review::{Line, Review};
+use crate::settings::Colours;
 use crate::words;
-use eframe::egui::{self, Align, CentralPanel, CollapsingHeader, Frame, Id, Key, Layout, Margin, Modal, Panel, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, vec2};
+use eframe::egui::{self, Align, CentralPanel, CollapsingHeader, ComboBox, Frame, Id, Key, Layout, Margin, Modal, Modifiers, Panel, ProgressBar, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, vec2};
 use gm_core::added::Label;
+use gm_core::catalog::normalize;
+use gm_core::stores::Store;
 use gm_core::backup::{Backup, Reason};
 use gm_core::catalog::MatchKind;
 use gm_core::names;
@@ -14,15 +17,22 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 const LIST_ROW: f32 = 50.0;
+const ROW_GAP: f32 = 2.0;
+/// Copying less than this is over before anyone could read how far it is.
+const SLOW: u64 = 30 * 1024 * 1024;
 
 impl App {
     pub fn draw(&mut self, ui: &mut Ui) {
         let mut presses = vec![];
         let blocked = self.busy.is_some() || self.dialog.is_some() || self.picking;
+        if !blocked && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F5)) && !self.looking {
+            presses.push(Press::LookAgain);
+        }
         ui.add_enabled_ui(!blocked, |ui| {
             let c = colors(ui);
             Panel::left("games")
-                .exact_size(300.0)
+                // With large text in a small window, the page needs the room more than the list does.
+                .exact_size((ui.available_width() * 0.36).clamp(236.0, 300.0))
                 .resizable(false)
                 .frame(Frame::new().fill(c.side).inner_margin(Margin { left: 14, right: 14, top: 16, bottom: 12 }))
                 .show(ui, |ui| self.draw_side(ui, &mut presses));
@@ -47,7 +57,15 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| small(ui, count));
         });
         ui.add_space(4.0);
-        ui.add(TextEdit::singleline(&mut self.filter).hint_text("Search your games").desired_width(f32::INFINITY).margin(Margin::symmetric(10, 7)));
+        let search = ui.add(TextEdit::singleline(&mut self.filter).hint_text("Search your games").desired_width(f32::INFINITY).margin(Margin::symmetric(10, 7)));
+        if ui.is_enabled() && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
+            search.request_focus();
+        }
+        // Escape takes the keyboard out of the box, and that is the moment to empty it.
+        if search.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
+            self.filter.clear();
+        }
+        self.draw_show(ui);
         ui.add_space(6.0);
 
         Panel::bottom("side-buttons").show_separator_line(false).frame(Frame::new().inner_margin(Margin { top: 10, ..Margin::ZERO })).show(ui, |ui| {
@@ -60,7 +78,7 @@ impl App {
                     presses.push(Press::LookAgain);
                 }
             });
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 if link(ui, if self.has_practice { "Remove practice game" } else { "Try a practice game" }).clicked() {
                     presses.push(Press::TogglePractice);
@@ -70,18 +88,22 @@ impl App {
                 }
             });
             ui.add_space(2.0);
-            small(ui, &self.list_status);
-            ui.horizontal(|ui| {
+            if ui.ctx().content_rect().height() > 420.0 {
+                small(ui, &self.list_status);
+            }
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 if ui.add_enabled_ui(!self.loading_list, |ui| link(ui, "Update list")).inner.clicked() {
                     presses.push(Press::UpdateList);
                 }
-                if link(ui, "PCGamingWiki").on_hover_text("Where the locations come from").clicked() {
-                    web(ui, "https://www.pcgamingwiki.com/");
+                if link(ui, "Options").on_hover_text("Text size, colours and keyboard shortcuts").clicked() {
+                    presses.push(Press::Options);
                 }
                 if link(ui, "Credits").on_hover_text("Who made the list and the parts of this app, and their licenses").clicked() {
                     presses.push(Press::Credits);
                 }
+                ui.add_space(6.0);
+                small(ui, concat!("v", env!("CARGO_PKG_VERSION")));
             });
         });
 
@@ -89,23 +111,95 @@ impl App {
             soft(ui, "No games found yet. Press Add game to pick one yourself, or try the practice game.");
             return;
         }
-        let want = self.filter.trim().to_lowercase();
-        let shown: Vec<&Entry> = self.entries.iter().filter(|e| want.is_empty() || e.game.name.to_lowercase().contains(&want)).collect();
-        if shown.is_empty() && !want.is_empty() {
-            soft(ui, "No game by that name here.");
+        // Written the way titles are compared, so that "spiderman" finds "Spider-Man".
+        let (typed, want) = (self.filter.trim().to_lowercase(), normalize(&self.filter));
+        let fits = |e: &Entry| typed.is_empty() || e.game.name.to_lowercase().contains(&typed) || (!want.is_empty() && normalize(&e.game.name).contains(&want));
+        let shown: Vec<&Entry> = self.entries.iter().filter(|e| self.show.takes(e) && fits(e)).collect();
+        if shown.is_empty() && !self.entries.is_empty() {
+            soft(ui, if typed.is_empty() { "No games here right now." } else { "No game by that name here." });
         }
-        ui.spacing_mut().item_spacing.y = 2.0;
-        ScrollArea::vertical().auto_shrink(false).show_rows(ui, LIST_ROW, shown.len(), |ui, rows| {
-            for e in &shown[rows] {
-                let key = e.game.key();
-                if self.draw_row(ui, e, self.selected.as_ref() == Some(&key)) {
+        let at = shown.iter().position(|e| self.selected.as_deref() == Some(&e.game.key()));
+        let mut go = None;
+        // The arrows walk through the list, also while typing in the search box.
+        if ui.is_enabled() && !shown.is_empty() && (search.has_focus() || self.in_rows || ui.memory(|m| m.focused().is_none())) {
+            let last = shown.len() - 1;
+            for (key, to) in [
+                (Key::ArrowDown, at.map_or(0, |i| (i + 1).min(last))),
+                (Key::ArrowUp, at.map_or(0, |i| i.saturating_sub(1))),
+                (Key::PageDown, at.map_or(0, |i| (i + 8).min(last))),
+                (Key::PageUp, at.map_or(0, |i| i.saturating_sub(8))),
+            ] {
+                if ui.input_mut(|i| i.consume_key(Modifiers::NONE, key)) {
+                    go = Some(to);
+                }
+            }
+        }
+        if let Some(to) = go.filter(|to| Some(*to) != at) {
+            presses.push(Press::Select(shown[to].game.key()));
+        }
+        ui.spacing_mut().item_spacing.y = ROW_GAP;
+        let mut area = ScrollArea::vertical().auto_shrink(false);
+        if let Some(to) = go.or(at.filter(|_| self.find_row && !self.looking)) {
+            let room = ui.available_height();
+            area = area.vertical_scroll_offset((to as f32 * (LIST_ROW + ROW_GAP) - (room - LIST_ROW) / 2.0).max(0.0));
+        }
+        let mut in_rows = false;
+        area.show_rows(ui, LIST_ROW, shown.len(), |ui, rows| {
+            for i in rows {
+                let key = shown[i].game.key();
+                let r = self.draw_row(ui, shown[i], self.selected.as_ref() == Some(&key));
+                if self.in_rows && go == Some(i) {
+                    r.request_focus();
+                }
+                if r.has_focus() {
+                    in_rows = true;
+                    // The arrows are handled above. Without this, the window would move on by one more by itself.
+                    ui.memory_mut(|m| m.set_focus_lock_filter(r.id, egui::EventFilter { vertical_arrows: true, ..Default::default() }));
+                }
+                if r.clicked() {
                     presses.push(Press::Select(key));
                 }
             }
         });
+        self.in_rows = in_rows;
+        if !self.looking {
+            self.find_row = false;
+        }
     }
 
-    fn draw_row(&self, ui: &mut Ui, e: &Entry, selected: bool) -> bool {
+    /// Which games to show. Only there when it would make a difference.
+    fn draw_show(&mut self, ui: &mut Ui) {
+        let mut stores: Vec<Store> = self.entries.iter().filter(|e| e.installed).map(|e| e.game.store).collect();
+        stores.sort();
+        stores.dedup();
+        let some = |s: Show| self.entries.iter().filter(|e| s.takes(e)).count();
+        let mut choices = vec![(Show::All, "All games".to_owned())];
+        if stores.len() > 1 {
+            choices.extend(stores.iter().map(|s| (Show::From(*s), s.name().to_owned())));
+        }
+        for (show, name) in [(Show::WithBackups, "With backups"), (Show::NoFolders, "No folders known"), (Show::NotInstalled, "Not installed")] {
+            if (1..self.entries.len()).contains(&some(show)) && (show != Show::NoFolders || self.has_list()) {
+                choices.push((show, name.to_owned()));
+            }
+        }
+        if !choices.iter().any(|c| c.0 == self.show) {
+            self.show = Show::All;
+        }
+        if choices.len() < 3 {
+            return;
+        }
+        let texts: Vec<(Show, String)> = choices.into_iter().map(|(s, name)| (s, format!("{name} ({})", words::number(some(s))))).collect();
+        let now = texts.iter().find(|t| t.0 == self.show).map(|t| t.1.clone()).unwrap_or_default();
+        let box_ = ComboBox::from_id_salt("show").width(ui.available_width()).selected_text(&now).height(400.0).show_ui(ui, |ui| {
+            for (show, text) in texts {
+                ui.selectable_value(&mut self.show, show, text);
+            }
+        });
+        // Screen readers say what this box is for.
+        box_.response.widget_info(|| egui::WidgetInfo { current_text_value: Some(now.clone()), ..egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Which games to show") });
+    }
+
+    fn draw_row(&self, ui: &mut Ui, e: &Entry, selected: bool) -> egui::Response {
         let c = colors(ui);
         let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), LIST_ROW), Sense::click());
         let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -117,15 +211,16 @@ impl App {
             ui.painter().rect_stroke(rect, 8.0, egui::Stroke::new(1.5, c.pine), egui::StrokeKind::Inside);
         }
         let tile = Rect::from_min_size(rect.min + vec2(10.0, 8.0), vec2(34.0, 34.0));
-        ui.painter().rect_filled(tile, 7.0, c.pine);
+        let (fill, ink) = look::tile(&e.game.name, ui.visuals().dark_mode);
+        ui.painter().rect_filled(tile, 7.0, fill);
         let initial = e.game.name.chars().find(|c| c.is_alphanumeric()).map_or("?".into(), |c| c.to_uppercase().to_string());
-        ui.painter().text(tile.center(), egui::Align2::CENTER_CENTER, initial, egui::TextStyle::Heading.resolve(ui.style()), c.on_pine);
+        ui.painter().text(tile.center(), egui::Align2::CENTER_CENTER, initial, egui::TextStyle::Heading.resolve(ui.style()), ink);
         let words = Rect::from_min_max(egui::pos2(tile.right() + 10.0, rect.top() + 6.0), rect.max - vec2(8.0, 4.0));
         let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(words).layout(Layout::top_down(Align::Min)));
         inside.spacing_mut().item_spacing.y = 1.0;
         inside.add(egui::Label::new(&e.game.name).truncate());
-        inside.add(egui::Label::new(RichText::new(store_text(e)).small().color(c.soft)).truncate());
-        r.clicked()
+        inside.add(egui::Label::new(RichText::new(row_text(e, self.has_list())).small().color(c.soft)).truncate());
+        r
     }
 
     // ---- One game on the right ----
@@ -140,12 +235,23 @@ impl App {
             });
         }
         let salt = self.selected.clone().unwrap_or_default();
-        ScrollArea::vertical().id_salt(("page", salt)).auto_shrink(false).show(ui, |ui| {
+        let mut area = ScrollArea::vertical().id_salt(("page", salt)).auto_shrink(false);
+        // What came of a button is at the top, and the button may be far below it.
+        if std::mem::take(&mut self.to_top) {
+            area = area.vertical_scroll_offset(0.0);
+        }
+        area.show(ui, |ui| {
             Frame::new().inner_margin(Margin::symmetric(28, 24)).show(ui, |ui| {
                 ui.set_max_width(ui.available_width().min(780.0));
                 ui.spacing_mut().item_spacing.y = 4.0;
                 match self.current() {
-                    Some(e) => self.draw_page(ui, e, presses),
+                    Some(e) => {
+                        if !self.settings.welcomed {
+                            card(ui, |ui| self.draw_welcome(ui, presses));
+                            ui.add_space(18.0);
+                        }
+                        self.draw_page(ui, e, presses);
+                    }
                     None if self.looking => {}
                     None => {
                         title(ui, "Fix a game that broke after an update", 26.0);
@@ -158,6 +264,28 @@ impl App {
                     }
                 }
             });
+        });
+    }
+
+    /// For someone who opens the app for the first time.
+    fn draw_welcome(&self, ui: &mut Ui, presses: &mut Vec<Press>) {
+        head(ui, "New here? Three things to know");
+        ui.add_space(2.0);
+        for line in [
+            "1.  Pick the game that broke, and press Reset settings. Your saves stay.",
+            "2.  You see the exact files first. Nothing happens until you press the button a second time.",
+            "3.  Everything goes to a backup. Restore puts it all back.",
+        ] {
+            soft(ui, line);
+        }
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            if button(ui, "Got it", Look::Plain, true).clicked() {
+                presses.push(Press::Welcomed);
+            }
+            if !self.has_practice && button(ui, "Practice on a made-up game", Look::Plain, true).clicked() {
+                presses.push(Press::TogglePractice);
+            }
         });
     }
 
@@ -295,6 +423,7 @@ impl App {
             Some(Dialog::Which(w)) => drop(modal("which").show(&ctx, |ui| draw_which(ui, w, window, presses))),
             Some(Dialog::Place(f)) => drop(modal("place").show(&ctx, |ui| draw_place_form(ui, f, window, presses))),
             Some(Dialog::Name(f)) => drop(modal("name").show(&ctx, |ui| draw_name_form(ui, f, window, presses))),
+            Some(Dialog::Options) => drop(modal("options").show(&ctx, |ui| draw_options(ui, self.settings.colours, window, presses))),
             Some(Dialog::Credits) => drop(modal("credits").show(&ctx, |ui| draw_credits(ui, window, presses))),
             None => {}
         }
@@ -312,6 +441,12 @@ impl App {
                     ui.add(egui::Spinner::new().size(18.0).color(colors(ui).pine));
                     small(ui, "Please don't start the game yet.");
                 });
+                let (done, total) = self.pc.backups.progress.now();
+                if total > SLOW {
+                    ui.add_space(6.0);
+                    ui.add(ProgressBar::new((done as f64 / total as f64) as f32).desired_height(8.0).fill(colors(ui).pine));
+                    small(ui, format!("{} of {}", names::size_text(done), names::size_text(total)));
+                }
             });
         }
     }
@@ -325,7 +460,7 @@ fn draw_review(ui: &mut Ui, r: &mut Review, window: egui::Vec2, presses: &mut Ve
     soft(ui, &r.intro);
     ui.add_space(10.0);
     let below = if r.consent.is_some() { 330.0 } else { 290.0 };
-    ScrollArea::vertical().max_height((window.y - below).clamp(80.0, 420.0)).auto_shrink([false, true]).show(ui, |ui| {
+    ScrollArea::vertical().max_height((window.y - below).clamp(120.0, 420.0)).auto_shrink([false, true]).show(ui, |ui| {
         let (fill, ink) = colors(ui).note;
         for w in &r.warnings {
             note(ui, w, (fill, ink), false);
@@ -395,10 +530,18 @@ fn draw_line(ui: &mut Ui, l: &mut Line) {
     look::rule(ui);
 }
 
+/// Puts the keyboard in a box the moment its dialog opens.
+fn start_in(ui: &Ui, box_: &egui::Response) {
+    if ui.memory(|m| m.focused().is_none()) {
+        box_.request_focus();
+    }
+}
+
 fn draw_which(ui: &mut Ui, w: &mut Which, window: egui::Vec2, presses: &mut Vec<Press>) {
     ui.set_width((window.x - 110.0).min(510.0));
     title(ui, &format!("Which game is {}?", w.name), 20.0);
     let edit = ui.add(TextEdit::singleline(&mut w.search).hint_text("Type the game's name").desired_width(f32::INFINITY).margin(Margin::symmetric(10, 7)));
+    start_in(ui, &edit);
     if edit.changed() {
         presses.push(Press::Search);
     }
@@ -468,7 +611,11 @@ fn draw_clear(ui: &mut Ui, e: &Entry, scan: &Scan, add: &mut dyn FnMut(bool, Pre
 /// The newest backups, right below the buttons that make them. Older ones wait behind a line of text.
 fn draw_backups(ui: &mut Ui, e: &Entry, add: &mut dyn FnMut(bool, Press)) {
     const SHOWN: usize = 3;
-    head(ui, "Backups");
+    ui.horizontal(|ui| {
+        head(ui, "Backups");
+        let size = names::size_text(e.backups.iter().map(Backup::size).sum());
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| small(ui, format!("{}, {size}", words::backups(e.backups.len()))));
+    });
     let mut row = |ui: &mut Ui, b: &Backup| {
         ui.add_space(6.0);
         look::rule(ui);
@@ -612,7 +759,11 @@ fn draw_place_form(ui: &mut Ui, f: &mut PlaceForm, window: egui::Vec2, presses: 
 fn draw_name_form(ui: &mut Ui, f: &mut NameForm, window: egui::Vec2, presses: &mut Vec<Press>) {
     ui.set_width((window.x - 110.0).min(420.0));
     title(ui, "What is this game called?", 20.0);
-    ui.add(TextEdit::singleline(&mut f.name).hint_text("Name").char_limit(120).desired_width(f32::INFINITY).margin(Margin::symmetric(10, 7)));
+    let edit = ui.add(TextEdit::singleline(&mut f.name).hint_text("Name").char_limit(120).desired_width(f32::INFINITY).margin(Margin::symmetric(10, 7)));
+    if edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !f.name.trim().is_empty() {
+        presses.push(Press::Yes);
+    }
+    start_in(ui, &edit);
     ui.add_space(8.0);
     yes_or_no(ui, "Save", !f.name.trim().is_empty(), presses);
 }
@@ -625,6 +776,66 @@ fn yes_or_no(ui: &mut Ui, yes: &str, can: bool, presses: &mut Vec<Press>) {
         if button(ui, "Cancel", Look::Plain, true).clicked() {
             presses.push(Press::No);
         }
+    });
+}
+
+fn draw_options(ui: &mut Ui, now: Option<Colours>, window: egui::Vec2, presses: &mut Vec<Press>) {
+    ui.set_width((window.x - 110.0).min(460.0));
+    title(ui, "Options", 20.0);
+    ScrollArea::vertical().max_height((window.y - 170.0).max(80.0)).auto_shrink([false, true]).show(ui, |ui| {
+        ui.add_space(4.0);
+        strong(ui, "Colours");
+        ui.horizontal_wrapped(|ui| {
+            for (text, c) in [("Same as the system", None), ("Light", Some(Colours::Light)), ("Dark", Some(Colours::Dark))] {
+                if ui.radio(now == c, text).clicked() {
+                    presses.push(Press::Colours(c));
+                }
+            }
+        });
+        ui.add_space(8.0);
+        strong(ui, "Text size");
+        ui.horizontal(|ui| {
+            let zoom = ui.ctx().zoom_factor();
+            let near = |to: f32| (zoom - to).abs() < 0.001;
+            if button(ui, "Smaller", Look::Plain, !near(*ZOOM.start())).clicked() {
+                presses.push(Press::Zoom(((zoom * 10.0).round() / 10.0 - 0.1).max(*ZOOM.start())));
+            }
+            ui.label(format!("{:.0}%", zoom * 100.0));
+            if button(ui, "Larger", Look::Plain, !near(*ZOOM.end())).clicked() {
+                presses.push(Press::Zoom(((zoom * 10.0).round() / 10.0 + 0.1).min(*ZOOM.end())));
+            }
+            if !near(1.0) && link(ui, "Back to 100%").clicked() {
+                presses.push(Press::Zoom(1.0));
+            }
+        });
+        ui.add_space(8.0);
+        strong(ui, "On the keyboard");
+        let command = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
+        for (keys, what) in [
+            ("Up, Down".to_owned(), "the game above or below in the list"),
+            (format!("{command} F"), "search your games"),
+            ("F5".into(), "look for games again"),
+            (format!("{command} +, {command} -"), "larger or smaller text"),
+            ("Tab, Space".into(), "go to the next button, and press it"),
+            ("Esc".into(), "cancel"),
+        ] {
+            ui.horizontal(|ui| {
+                ui.allocate_ui_with_layout(vec2(120.0, 20.0), Layout::left_to_right(Align::Center), |ui| {
+                    ui.set_width(120.0);
+                    ui.label(keys);
+                });
+                soft_short(ui, what);
+            });
+        }
+    });
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        small(ui, concat!("Game Manager ", env!("CARGO_PKG_VERSION")));
+        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+            if button(ui, "Close", Look::Plain, true).clicked() {
+                presses.push(Press::No);
+            }
+        });
     });
 }
 
@@ -685,6 +896,16 @@ fn draw_credits(ui: &mut Ui, window: egui::Vec2, presses: &mut Vec<Press>) {
 fn soft_short(ui: &mut Ui, text: &str) {
     let c = colors(ui).soft;
     ui.label(RichText::new(text).color(c));
+}
+
+/// The small line below a name in the list.
+fn row_text(e: &Entry, has_list: bool) -> String {
+    let more = match e.backups.len() {
+        0 if has_list && !e.has_places() => " · no folders known".to_owned(),
+        0 => String::new(),
+        n => format!(" · {}", words::backups(n)),
+    };
+    store_text(e) + &more
 }
 
 fn store_text(e: &Entry) -> String {

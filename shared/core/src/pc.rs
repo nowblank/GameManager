@@ -42,6 +42,6 @@ impl Pc {
     }
 
     pub fn backups_in(data_dir: &Path) -> BackupStore {
-        BackupStore { folder: data_dir.join("Backups") }
+        BackupStore::new(data_dir.join("Backups"))
     }
 }

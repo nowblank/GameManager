@@ -21,6 +21,8 @@ The page also lists every place where the game keeps its data, with a link that 
 
 Nothing happens until you've seen the exact list of files and pressed the button a second time.
 
+**In a large library:** search by name, or show one store, only games with backups, or games whose folders aren't known. The arrow keys walk through the list. **Options** has the colours, the text size and the keyboard shortcuts.
+
 **Try it first:** press **Try a practice game**. It makes a pretend game with made-up files, so you can press every button with nothing real at stake.
 
 ## Which games it finds
@@ -35,11 +37,18 @@ Nothing happens until you've seen the exact list of files and pressed the button
 | Battle.net | yes | through Lutris | yes |
 | Rockstar | yes | through Lutris | not made for Mac |
 | Xbox app | yes | not made for Linux | not made for Mac |
+| Amazon Games | yes | through Heroic | through Heroic |
+| Riot Games | yes | not made for Linux | add by hand |
+| itch.io | yes | yes | yes |
 | Heroic | | yes | yes |
 | Lutris | | yes | |
 | App Store | | | yes |
 
 On Linux it also handles Windows games that run in Proton or Wine: it looks inside the small Windows folder that belongs to the game.
+
+Games that the itch app installed outside its own folder aren't found yet, so add those by hand.
+
+A title with an edition behind it, such as "Digital Deluxe Edition", is matched to the game itself. Remasters and definitive editions are never guessed, because they often keep their files somewhere else.
 
 Use **Add game** for anything else, and pick the folder the game is installed in. If the location list doesn't have the game, choose **It isn't in this list** and add its folders yourself.
 
@@ -63,11 +72,12 @@ On any game's page, **Add folder** and **Add file** add a place that the app doe
 - **One button, one kind:** a button never takes more than its name says. Caches and logs are told apart by the names of their folders and files.
 - **Only the game's own folders:** the app refuses whole folders like Documents or AppData, system folders, other games' folders, and links to other places.
 - **Install folder:** settings inside the game's install folder start unticked, because some came with the game and the game can't make them again.
-- **Not while playing:** it stops if the game is running, if it can't tell whether it is, or if a file is in use.
+- **Not while playing:** it stops if the game is running, if it can't tell whether it is, or if a file is in use. This also works for a game folder that is a link to another drive.
+- **Exports are read back:** an exported file is checked from start to end before the app says it's done, and it never replaces another file unasked.
 - **Careful imports:** programs, scripts and files that try to go anywhere else are left out.
 - **Power cuts:** if the app is cut off halfway, it offers to put back what it had moved the next time it starts.
 
-Backups are ordinary folders. They stay until you delete them.
+Backups are ordinary folders. They stay until you delete them, and each game's page shows how much room they take. A backup knows by itself where its files belong, also for folders you added.
 
 - **Windows:** `%LocalAppData%\GameManager\Backups`
 - **Linux:** `~/.local/share/GameManager/Backups`
@@ -97,7 +107,7 @@ The program isn't signed with a paid certificate, so the system asks about it on
 - **Mac:** open it once and close the warning. Then go to **System Settings**, **Privacy & Security**, scroll down and press **Open Anyway**.
 - **Linux:** unpack the file and open `GameManager`. If nothing happens, install the package `libxkbcommon-x11-0` (called `libxkbcommon-x11` on Fedora and Arch).
 
-If the window stays black, start the program with `--simple-graphics`.
+If the graphics chip can't open the window, the app tries again without it. If the window stays black, start the program with `--simple-graphics` yourself.
 
 ## Where the locations come from
 

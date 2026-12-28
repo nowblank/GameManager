@@ -43,6 +43,13 @@ fn only_copy(data_dir: &Path) -> Option<File> {
     Some(lock)
 }
 
+/// Opens the program once more without the graphics chip. True when that worked.
+fn try_simple_graphics(args: &[String]) -> bool {
+    std::env::current_exe().is_ok_and(|me| std::process::Command::new(me).args(args).arg(SIMPLE).spawn().is_ok())
+}
+
+const SIMPLE: &str = "--simple-graphics";
+
 fn tell(text: &str) {
     rfd::MessageDialog::new().set_title("Game Manager").set_description(text).set_level(rfd::MessageLevel::Info).show();
 }
@@ -54,25 +61,51 @@ fn tell(text: &str) {
 pub fn run(pc: Pc) -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let check = args.iter().position(|a| a == "--check").and_then(|i| args.get(i + 1)).map(check::Check::new);
-    let Some(_lock) = only_copy(&pc.data_dir) else {
+    let Some(lock) = only_copy(&pc.data_dir) else {
         let text = "Game Manager is already open, or its folder can't be used.";
         // Nobody is there to close a message on GitHub's machines.
         if check.is_some() { eprintln!("{text}") } else { tell(text) }
         return ExitCode::FAILURE;
     };
     let mut options = eframe::NativeOptions { centered: true, ..Default::default() };
-    options.wgpu_options.wgpu_setup = graphics(args.iter().any(|a| a == "--simple-graphics"));
-    options.viewport = egui::ViewportBuilder::default().with_title("Game Manager").with_app_id("GameManager").with_inner_size([1100.0, 760.0]).with_min_inner_size([820.0, 560.0]);
+    let simple = args.iter().any(|a| a == SIMPLE);
+    options.wgpu_options.wgpu_setup = graphics(simple);
+    const SMALLEST: [f32; 2] = [820.0, 560.0];
+    let shape = settings::Settings::load(&pc.data_dir).window.filter(|s| (SMALLEST[0]..20_000.0).contains(&s.width) && (SMALLEST[1]..20_000.0).contains(&s.height));
+    options.viewport = egui::ViewportBuilder::default()
+        .with_title("Game Manager")
+        .with_app_id("GameManager")
+        .with_inner_size(shape.map_or([1100.0, 760.0], |s| [s.width, s.height]))
+        .with_min_inner_size(SMALLEST)
+        .with_maximized(shape.is_some_and(|s| s.maximized));
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
         options.viewport = options.viewport.with_icon(icon);
     }
     let checking = check.is_some();
-    let result = eframe::run_native("Game Manager", options, Box::new(|cc| Ok(Box::new(Window { app: App::new(pc, Arc::new(shell::RealShell), &cc.egui_ctx), check }))));
+    let open = || eframe::run_native("Game Manager", options, Box::new(|cc| Ok(Box::new(Window { app: App::new(pc, Arc::new(shell::RealShell), &cc.egui_ctx), check }))));
+    let Ok(result) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(open)) else {
+        // A part that is missing on a Linux system ends up here.
+        let text = if cfg!(target_os = "linux") {
+            "The window couldn't be opened, probably because a part of the system is missing. Install the package libxkbcommon-x11-0 (called libxkbcommon-x11 on Fedora and Arch) and try again."
+        } else {
+            "The app had to stop because something unexpected went wrong. Open it again. If it was changing a game, it will offer to put everything back."
+        };
+        eprintln!("{text}");
+        if !checking {
+            tell(text);
+        }
+        return ExitCode::FAILURE;
+    };
     match result {
         Ok(()) if !checking || check::Check::passed() => ExitCode::SUCCESS,
         Ok(()) => ExitCode::FAILURE,
         Err(e) => {
             eprintln!("{e}");
+            // The new copy needs the place of this one.
+            drop(lock);
+            if !simple && !checking && try_simple_graphics(&args) {
+                return ExitCode::SUCCESS;
+            }
             if !checking {
                 tell(&format!("The window couldn't be opened. Updating the graphics driver usually helps.\n\n{e}"));
             }
@@ -101,9 +134,20 @@ impl eframe::App for Window {
 
 fn logic(app: &mut App, ctx: &egui::Context) {
     app.catch_up();
+    app.note_zoom();
     // Closing halfway through a change would leave it half done.
     if app.busy.is_some() && ctx.input(|i| i.viewport().close_requested()) {
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+    } else if ctx.input(|i| i.viewport().close_requested()) {
+        let zoom = ctx.zoom_factor();
+        app.note_closing(ctx.input(|i| {
+            let (v, size) = (i.viewport(), i.viewport().inner_rect?.size() * zoom);
+            let maximized = v.maximized.unwrap_or(false) || v.fullscreen.unwrap_or(false);
+            // The size of a window that fills the screen says nothing about the usual one.
+            let old = app.settings.window.filter(|_| maximized).map(|s| egui::vec2(s.width, s.height));
+            let size = old.unwrap_or(if maximized { egui::vec2(1100.0, 760.0) } else { size });
+            Some(settings::Shape { width: size.x, height: size.y, maximized })
+        }));
     }
 }
 

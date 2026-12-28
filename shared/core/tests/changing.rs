@@ -224,6 +224,14 @@ fn a_running_game_stops_it() {
         set(program("wine64", Some("/usr/bin/wine64".into()), &["wine64", "Z:\\games\\Space Farm\\bin\\farm.exe", "-windowed"]));
         assert!(w.reset(&d).unwrap_err().text.contains("running"));
     }
+    // The game's folder is a link to another drive, and the system names the real place.
+    let mut game = w.game.clone();
+    let linked = w.root.join("Linked Farm");
+    link(&linked, w.game.install.as_ref().unwrap());
+    game.install = Some(linked);
+    set(program("farm.exe", Some(w.path(Anchor::Install, "bin/farm.exe")), &[]));
+    assert!(w.running().find(&game).unwrap().is_some());
+    fs::remove_dir(game.install.as_ref().unwrap()).or_else(|_| fs::remove_file(game.install.as_ref().unwrap())).unwrap();
     set(program("notepad", None, &[]));
     w.programs.lock().unwrap().push(program("other", Some(w.steam.join("steamapps").join("common").join("Space Farm 2").join("farm.exe")), &[]));
     w.reset(&d).unwrap();
@@ -351,6 +359,49 @@ fn half_made_copies_are_cleaned_up_at_the_next_start() {
     w.backups.save(&b).unwrap();
     assert!(w.with_changer(|c| c.find_interrupted()).is_empty());
     assert!(w.backups.list().is_empty());
+}
+
+#[test]
+fn looking_for_half_made_copies_waits_for_a_change_that_is_going_on() {
+    let (w, d) = farm();
+    let mut b = w.reset(&d).unwrap();
+    b.state = State::Copying;
+    w.backups.save(&b).unwrap();
+    std::thread::scope(|s| {
+        let busy = w.backups.one_at_a_time();
+        let look = s.spawn(|| w.with_changer(|c| c.find_interrupted()).len());
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert!(!look.is_finished() && w.backups.list().len() == 1, "the copy was thrown away while it was being made");
+        b.state = State::Done;
+        w.backups.save(&b).unwrap();
+        drop(busy);
+        assert_eq!(look.join().unwrap(), 0);
+    });
+    assert_eq!(w.backups.list(), [b]);
+}
+
+#[test]
+fn a_backup_that_was_only_partly_deleted_is_finished_off_and_nothing_else() {
+    let (w, d) = farm();
+    let (old, kept) = (w.reset(&d).unwrap(), w.clear_all(&d).unwrap());
+    fs::rename(w.backups.folder_of(&old.id), w.backups.folder.join(format!(".deleting-{}", old.id))).unwrap();
+    assert_eq!(w.backups.list(), std::slice::from_ref(&kept));
+    w.with_changer(|c| c.find_interrupted());
+    let left: Vec<_> = fs::read_dir(&w.backups.folder).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+    assert_eq!(left, [kept.id]);
+}
+
+/// A file inside is open in another program, so Windows won't let the folder go.
+#[cfg(windows)]
+#[test]
+fn a_backup_that_is_in_use_stays_whole_when_it_cannot_be_deleted() {
+    let (w, d) = farm();
+    let b = w.reset(&d).unwrap();
+    let open = fs::File::open(w.backups.stored_file(&b.id, &b.files[0].path)).unwrap();
+    assert!(w.backups.delete(&b.id).is_err());
+    drop(open);
+    w.restore(&b, &d).unwrap();
+    w.backups.delete(&b.id).unwrap();
 }
 
 #[test]

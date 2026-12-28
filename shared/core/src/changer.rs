@@ -2,7 +2,7 @@
 //! then change anything. If a step fails, everything already done is put back.
 
 use crate::backup::{Backup, BackupStore, Reason, SavedFile, SavedKey, State};
-use crate::file_ops::{self, FileOps, Marks};
+use crate::file_ops::{self, FileOps, Marks, patiently};
 use crate::folders::{Anchor, DataPath, Roots};
 use crate::guard::Guard;
 use crate::names;
@@ -124,6 +124,7 @@ impl Changer<'_> {
         if chosen.iter().any(|g| !reason.takes(g.kind)) {
             return Err(Trouble::unchanged("This button only ever takes its own kind of data. Nothing was changed."));
         }
+        let _mine = self.backups.one_at_a_time();
         self.stop_if_running(game)?;
 
         let mut seen = HashSet::new();
@@ -145,7 +146,7 @@ impl Changer<'_> {
         let work: Vec<_> = files.iter().map(|f| (f.path.clone(), f.full.clone())).collect();
         let keys: Vec<String> = keys.into_iter().cloned().collect();
         let includes_saves = chosen.iter().any(|g| g.kind.may_be_save());
-        let (mut backup, stamps) = self.make_backup(game, &scan.data_name, &work, &keys, reason, includes_saves)?;
+        let (mut backup, stamps) = self.make_backup(game, &scan.data_name, &work, &keys, guard, reason, includes_saves)?;
         if backup.is_empty() {
             let _ = self.backups.delete(&backup.id);
             return Err(Trouble::unchanged("There was nothing left to clear."));
@@ -162,11 +163,13 @@ impl Changer<'_> {
                 if !exists(full) {
                     continue;
                 }
-                // The game or a cloud sync wrote to it after it was copied, so the backup is already out of date.
-                if stamps.get(&saved.path) != Some(&stamp(full)?) {
-                    return Err(moved_on(full));
-                }
-                self.ops.delete(full)?;
+                patiently(|| {
+                    // The game or a cloud sync wrote to it after it was copied, so the backup is already out of date.
+                    if stamps.get(&saved.path) != Some(&stamp(full)?) {
+                        return Err(moved_on(full));
+                    }
+                    self.ops.delete(full)
+                })?;
                 done.files.push(saved.clone());
                 removed.push(full.clone());
             }
@@ -190,7 +193,10 @@ impl Changer<'_> {
     // ---- Restore backup and Import saves ----
 
     pub fn restore(&self, game: &Game, backup: &Backup, guard: &Guard) -> Outcome<Backup> {
+        // The rules for added places still hold for these: a system folder is refused, whatever a backup says.
+        let guard = &guard.with_picked(&backup.picked);
         let mut files = vec![];
+        self.backups.progress.start(backup.size());
         for f in &backup.files {
             if !guard.roots.is_plain(&f.path) {
                 return Err(Trouble::unchanged("This backup's list of files is damaged, so nothing was restored."));
@@ -200,6 +206,7 @@ impl Changer<'_> {
             if !good {
                 return Err(Trouble::unchanged(format!("The backup copy of \"{}\" is missing or damaged, so nothing was restored.", f.path.name())));
             }
+            self.backups.progress.add(f.size);
             files.push(FileToWrite { path: f.path.clone(), source, sha256: f.sha256.clone(), modified: f.modified_utc.into(), marks: f.attributes });
         }
         let result = self.write(game, &backup.data_name, &files, &backup.registry, guard, Reason::BeforeRestore)?;
@@ -212,6 +219,7 @@ impl Changer<'_> {
 
     /// Puts files and registry values in place. Files that aren't mentioned are left alone.
     pub fn write(&self, game: &Game, data_name: &str, files: &[FileToWrite], keys: &[SavedKey], guard: &Guard, reason: Reason) -> Outcome<Backup> {
+        let _mine = self.backups.one_at_a_time();
         self.stop_if_running(game)?;
         let roots = &guard.roots;
         let mut targets: Vec<(PathBuf, &FileToWrite)> = vec![];
@@ -244,12 +252,14 @@ impl Changer<'_> {
 
         let existing: Vec<_> = targets.iter().filter(|(full, _)| exists(full)).map(|(full, f)| (f.path.clone(), full.clone())).collect();
         let key_paths: Vec<String> = keys.iter().map(|k| k.path.clone()).collect();
-        let (mut backup, stamps) = self.make_backup(game, data_name, &existing, &key_paths, reason, true)?;
+        let (mut backup, stamps) = self.make_backup(game, data_name, &existing, &key_paths, guard, reason, true)?;
         backup.state = State::Changing;
         backup.added = targets.iter().filter(|(full, _)| !exists(full)).map(|(_, f)| f.path.clone()).collect();
         self.save_before_change(&backup)?;
 
         let mut done = Progress::default();
+        let size = |f: &FileToWrite| fs::metadata(&f.source).map_or(0, |m| m.len());
+        self.backups.progress.start(files.iter().map(size).sum());
         let outcome = (|| -> io::Result<()> {
             for (full, f) in &targets {
                 check_place(guard, f.path.anchor, full).map_err(io::Error::other)?;
@@ -267,6 +277,7 @@ impl Changer<'_> {
                     Some(o) => done.files.push(o.clone()),
                     None => done.added.push(full.clone()),
                 }
+                self.backups.progress.add(size(f));
             }
             for k in keys {
                 match backup.registry.iter().find(|b| registry::same(&b.path, &k.path)) {
@@ -294,6 +305,9 @@ impl Changer<'_> {
 
     /// Backups whose work never finished. Half-made copies are thrown away: nothing was changed for those.
     pub fn find_interrupted(&self) -> Vec<Backup> {
+        // A change that is still going on isn't an interrupted one, so wait for it.
+        let _mine = self.backups.one_at_a_time();
+        self.backups.sweep();
         let mut out = vec![];
         for b in self.backups.list() {
             match b.state {
@@ -344,8 +358,9 @@ impl Changer<'_> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn make_backup(
-        &self, game: &Game, data_name: &str, files: &[(DataPath, PathBuf)], keys: &[String], reason: Reason, includes_saves: bool,
+        &self, game: &Game, data_name: &str, files: &[(DataPath, PathBuf)], keys: &[String], guard: &Guard, reason: Reason, includes_saves: bool,
     ) -> Outcome<(Backup, HashMap<DataPath, Stamp>)> {
         let mut backup = Backup {
             version: 1,
@@ -362,6 +377,7 @@ impl Changer<'_> {
             files: vec![],
             registry: vec![],
             added: vec![],
+            picked: guard.added.iter().filter(|p| files.iter().any(|(d, full)| d.anchor == Anchor::Added && names::is_same_or_inside(full, p, names::HOST_FOLDS))).cloned().collect(),
         };
         let mut stamps = HashMap::new();
         let outcome = (|| -> io::Result<()> {
@@ -374,6 +390,7 @@ impl Changer<'_> {
                 return Err(io::Error::other(format!("there isn't enough free space for it, and it needs {}", names::size_text(need))));
             }
             self.backups.save(&backup)?;
+            self.backups.progress.start(need);
             for (path, full) in files {
                 let before = stamp(full)?;
                 let attributes = Marks::of(full)?;
@@ -382,6 +399,7 @@ impl Changer<'_> {
                     return Err(moved_on(full));
                 }
                 stamps.insert(path.clone(), before);
+                self.backups.progress.add(before.0);
                 backup.files.push(SavedFile { path: path.clone(), size: before.0, sha256, modified_utc: before.1.into(), attributes });
             }
             for k in keys {
@@ -425,8 +443,10 @@ impl Changer<'_> {
                 return Err(io::Error::other("a file changed while it was being copied"));
             }
             file_ops::set_modified(&temp, modified)?;
-            last_check()?;
-            self.ops.move_into(&temp, full)
+            patiently(|| {
+                last_check()?;
+                self.ops.move_into(&temp, full)
+            })
         })();
         if outcome.is_err() {
             let _ = fs::remove_file(&temp);
@@ -440,7 +460,7 @@ impl Changer<'_> {
     fn put_back(&self, backup: &Backup, roots: &Roots, done: Progress) -> Vec<String> {
         let mut failed = vec![];
         for a in &done.added {
-            if exists(a) && self.ops.delete(a).is_err() {
+            if exists(a) && patiently(|| self.ops.delete(a)).is_err() {
                 failed.push(short_name(a));
             }
         }

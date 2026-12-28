@@ -15,9 +15,7 @@ pub struct Program {
 pub fn all(look: &Look) -> Vec<Program> {
     let mut out = vec![];
     for software in [MACHINE[0], MACHINE[1], "HKEY_CURRENT_USER/SOFTWARE"] {
-        let root = format!("{software}/Microsoft/Windows/CurrentVersion/Uninstall");
-        for key in look.keys(&root) {
-            let Some(mut found) = look.registry.peek(&format!("{root}/{key}")) else { continue };
+        for (key, mut found) in look.registry.children(&format!("{software}/Microsoft/Windows/CurrentVersion/Uninstall")) {
             let mut text = |name: &str| found.values.remove(name).filter(|v| !v.trim().is_empty());
             out.push(Program {
                 name: text("displayname"),
